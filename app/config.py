@@ -53,7 +53,7 @@ def load() -> Config:
         discord_channel_id=int(e["DISCORD_CHANNEL_ID"]),
         approver_role=e.get("DISCORD_APPROVER_ROLE", "patch-admin"),
         ollama_url=e.get("OLLAMA_URL", ""),
-        ollama_model=e.get("OLLAMA_MODEL", "gemma3:12b"),
+        ollama_model=e.get("OLLAMA_MODEL", "gemma4:12b-it-qat"),
         ssh_user=e.get("SSH_USER", "aipatch"),
         ssh_port=int(e.get("SSH_PORT", 22)),
         poll_interval_min=float(e.get("POLL_INTERVAL_MIN", 15)),

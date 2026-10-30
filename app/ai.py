@@ -38,6 +38,7 @@ class Summarizer:
             r = await self.client.post("/api/chat", json={
                 "model": self.model,
                 "stream": False,
+                "think": False,  # tänkande modeller (gemma4/qwen3) annars tomt svar inom num_predict
                 "options": {"temperature": 0.3, "num_predict": 300},
                 "messages": [
                     {"role": "system", "content": SYSTEM},

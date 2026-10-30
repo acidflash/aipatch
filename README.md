@@ -53,13 +53,14 @@ docker compose run --rm -v ./secrets:/out -e KNOWN_HOSTS_OUT=/out/known_hosts ai
 Containern kör som uid 1000 – nyckeln måste vara läsbar för den: `chmod 600 secrets/id_ed25519 && sudo chown 1000 secrets/*`.
 
 ### 4. Ollama
-På Ollama-servern (t.ex. Mac mini): `ollama pull gemma3:12b` och se till att den lyssnar på nätet –
+På Ollama-servern (t.ex. Mac mini): `ollama pull gemma4:12b-it-qat` och se till att den lyssnar på nätet –
 macOS-appen: `launchctl setenv OLLAMA_HOST 0.0.0.0` och starta om Ollama. Testa från den här burken:
 `curl http://<mac-ip>:11434/api/tags`. Sätt `OLLAMA_URL` och `OLLAMA_MODEL` i `.env`.
 
 ### 5. Starta
 ```bash
 cp .env.example .env            # fyll i
+mkdir -p data secrets && sudo chown -R 1000:1000 data secrets   # containern kör som uid 1000
 docker compose up -d --build
 docker compose logs -f
 ```

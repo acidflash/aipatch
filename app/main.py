@@ -17,6 +17,10 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("aipatch")
 
 
+# Boten använder inte röst – tysta varningen om PyNaCl
+discord.VoiceClient.warn_nacl = False
+
+
 class Bot(discord.Client):
     def __init__(self, cfg: cfgmod.Config):
         super().__init__(intents=discord.Intents.default())
