@@ -23,7 +23,7 @@ def parse_hosts(data: dict) -> list[Host]:
             hostname=h.get("hostname") or "",
             friendly_name=h.get("friendly_name") or h.get("hostname") or "",
             ip=h.get("ip") or "",
-            needs_reboot=bool(h.get("needs_reboot")),
+            needs_reboot=h.get("needs_reboot") is True,
             updates_count=int(h.get("updates_count") or 0),
             security_updates_count=int(h.get("security_updates_count") or 0),
             os=f'{h.get("os_type") or ""} {h.get("os_version") or ""}'.strip(),

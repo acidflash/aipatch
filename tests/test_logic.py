@@ -53,3 +53,30 @@ def test_store_transition_is_atomic(tmp_path):
     assert not s.transition("h1", "pending", "declined", time.time())  # dubbelklick
     assert s.get("h1").state == "rebooting"
     assert s.get("h1").message_id == 1
+
+
+def test_resolve_target_hostname_only_unique_and_pinned():
+    from app.config import SSHTarget
+    from app.logic import resolve_target
+    from app.patchmon import Host
+
+    def H(i, hn, fn=""):
+        return Host(i, hn, fn or hn, "", True, 0, 0, "")
+    t = {"web01": SSHTarget("10.0.0.1", 22, "a"), "db01": SSHTarget("10.0.0.2", 22, "a", "id-db")}
+    a, evil = H("1", "web01"), H("2", "x", "web01")
+    assert resolve_target(a, [a, evil], t) is not None
+    assert resolve_target(evil, [a, evil], t) is None          # friendly_name matchar inte
+    dup = H("3", "web01")
+    assert resolve_target(a, [a, dup], t) is None               # dubblett-hostname
+    assert resolve_target(H("id-db", "db01"), [], t) is not None
+    assert resolve_target(H("other", "db01"), [], t) is None    # fel patchmon_id
+
+
+def test_strict_bools():
+    import pytest
+    from app.config import _bool
+    from app.patchmon import parse_hosts
+    assert _bool("false", True) is False and _bool("", True) is True
+    with pytest.raises(ValueError):
+        _bool("treu", True)
+    assert parse_hosts({"hosts": [{"id": 1, "needs_reboot": "false"}]})[0].needs_reboot is False

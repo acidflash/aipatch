@@ -36,8 +36,9 @@ async def reboot(t: SSHTarget, key: str, known_hosts: str, timeout_min: float,
     try:
         async with await _connect(t, key, known_hosts) as c:
             r = await c.run(REBOOT_CMD, timeout=30)
-            if r.exit_status not in (0, None):
-                raise RebootError(f"exit {r.exit_status}: {str(r.stderr).strip()}")
+            # >0 = kommandot nekades (t.ex. sudo); -1/None = kanalen stängdes, verifieras via boot_id
+            if r.exit_status is not None and r.exit_status > 0:
+                raise RebootError(f"exit {r.exit_status}: {str(r.stderr).strip()[:300]}")
     except (asyncssh.ConnectionLost, asyncssh.DisconnectError, asyncio.TimeoutError,
             asyncssh.TimeoutError, ConnectionResetError):
         pass  # anslutningen bryts när burken går ner = förväntat

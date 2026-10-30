@@ -63,6 +63,9 @@ class Store:
             (to_state, remind_at, time.time(), host_id, from_state))
         return cur.rowcount == 1
 
+    def set_message(self, host_id: str, message_id: int):
+        self.db.execute("UPDATE host_state SET message_id=? WHERE host_id=?", (message_id, host_id))
+
     def log(self, host_id: str, name: str, action: str, actor: str = "", detail: str = ""):
         self.db.execute("INSERT INTO events(ts,host_id,name,action,actor,detail) VALUES(?,?,?,?,?,?)",
                         (time.time(), host_id, name, action, actor, detail))

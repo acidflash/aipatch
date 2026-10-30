@@ -8,7 +8,7 @@ from . import config as cfgmod
 from .ai import Summarizer
 from .discord_ui import (RebootButton, ask_embed, ask_view, status_embed, ts,
                          unmanaged_embed)
-from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
+from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide, resolve_target
 from .patchmon import Host, PatchMon
 from .reboot import RebootError, reboot
 from .store import Store
@@ -42,8 +42,7 @@ class Bot(discord.Client):
         t.add_done_callback(self._tasks.discard)
 
     def target_for(self, host: Host):
-        t = self.cfg.targets
-        return t.get(host.hostname.lower()) or t.get(host.friendly_name.lower())
+        return resolve_target(host, self.hosts.values(), self.cfg.targets)
 
     async def channel(self) -> discord.abc.Messageable:
         return self.get_channel(self.cfg.discord_channel_id) or await self.fetch_channel(
@@ -64,29 +63,47 @@ class Bot(discord.Client):
         self.hosts = {h.id: h for h in hosts}
         now = time.time()
         for h in hosts:
-            st = self.store.get(h.id)
-            action = decide(h.needs_reboot, st, self.target_for(h) is not None, now)
-            if action == ASK:
-                await self.ask(h, reminder=st is not None and st.state in ("declined", "rebooted"))
-            elif action == NOTIFY_UNMANAGED:
-                msg = await (await self.channel()).send(embed=unmanaged_embed(h))
-                self.store.upsert(h.id, h.friendly_name, "unmanaged", msg.id)
-                self.store.log(h.id, h.friendly_name, "unmanaged")
-            elif action == RESOLVE:
+            try:
+                await self.handle_host(h, now)
+            except Exception:
+                log.exception("Hantering av %s misslyckades", h.friendly_name)
+
+    async def handle_host(self, h: Host, now: float):
+        st = self.store.get(h.id)
+        action = decide(h.needs_reboot, st, self.target_for(h) is not None, now)
+        if action == ASK:
+            await self.ask(h, st)
+        elif action == NOTIFY_UNMANAGED:
+            msg = await (await self.channel()).send(embed=unmanaged_embed(h))
+            self.store.upsert(h.id, h.friendly_name, "unmanaged", msg.id)
+            self.store.log(h.id, h.friendly_name, "unmanaged")
+        elif action == RESOLVE:
+            # villkorad övergång först så ett samtidigt Approve inte skrivs över
+            if self.store.transition(h.id, st.state, "resolved"):
+                self.store.log(h.id, h.friendly_name, "resolved")
                 await self.edit_message(st.message_id, "✅ Behöver inte längre startas om",
                                         discord.Color.green())
-                self.store.upsert(h.id, h.friendly_name, "resolved")
-                self.store.log(h.id, h.friendly_name, "resolved")
 
-    async def ask(self, h: Host, reminder: bool):
+    async def ask(self, h: Host, prev):
+        reminder = prev is not None and prev.state in ("declined", "rebooted")
         try:
             system = await self.pm.system(h.id)
         except Exception as e:
             log.warning("Kunde inte hämta system-info för %s: %s", h.friendly_name, e)
             system = {}
         summary = await self.ai.summarize(h, system)
-        msg = await (await self.channel()).send(embed=ask_embed(h, summary, reminder), view=ask_view(h.id))
-        self.store.upsert(h.id, h.friendly_name, "pending", msg.id)
+        # registrera före sändning så ett snabbt klick inte avvisas; återställ om sändningen faller
+        self.store.upsert(h.id, h.friendly_name, "pending", None)
+        try:
+            msg = await (await self.channel()).send(embed=ask_embed(h, summary, reminder),
+                                                    view=ask_view(h.id))
+        except Exception:
+            if prev:
+                self.store.upsert(prev.host_id, prev.name, prev.state, prev.message_id, prev.remind_at)
+            else:
+                self.store.db.execute("DELETE FROM host_state WHERE host_id=?", (h.id,))
+            raise
+        self.store.set_message(h.id, msg.id)
         self.store.log(h.id, h.friendly_name, "asked", detail="reminder" if reminder else "")
         log.info("Frågade om omstart av %s", h.friendly_name)
 
@@ -111,7 +128,7 @@ class Bot(discord.Client):
                 f"Du behöver rollen `{self.cfg.approver_role}`.", ephemeral=True)
             return
         st = self.store.get(host_id)
-        if not st or st.message_id != it.message.id:
+        if not st or st.message_id not in (it.message.id, None):
             await it.response.send_message("Frågan är inte längre aktuell.", ephemeral=True)
             return
         who = it.user.display_name
@@ -138,11 +155,15 @@ class Bot(discord.Client):
             await it.response.send_message("Redan hanterad.", ephemeral=True)
             return
         self.store.log(host_id, st.name, "approved", who)
-        await it.response.edit_message(
-            embed=status_embed(old, f"🔄 Godkänd av {who} – startar om...", discord.Color.blurple()),
-            view=None)
         log.info("%s godkände omstart av %s", who, st.name)
-        self._spawn(self.do_reboot(host_id, st.name, st.message_id, target, who))
+        # starta jobbet oberoende av om Discord-redigeringen lyckas
+        self._spawn(self.do_reboot(host_id, st.name, it.message.id, target, who))
+        try:
+            await it.response.edit_message(
+                embed=status_embed(old, f"🔄 Godkänd av {who} – startar om...", discord.Color.blurple()),
+                view=None)
+        except discord.HTTPException as e:
+            log.warning("Kunde inte uppdatera meddelandet: %s", e)
 
     async def do_reboot(self, host_id, name, message_id, target, who):
         try:

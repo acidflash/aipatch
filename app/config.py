@@ -5,9 +5,14 @@ import yaml
 
 
 def _bool(v: str | None, default: bool) -> bool:
-    if v is None or v == "":
+    if v is None or v.strip() == "":
         return default
-    return v.strip().lower() in ("1", "true", "yes", "on")
+    s = v.strip().lower()
+    if s in ("1", "true", "yes", "on"):
+        return True
+    if s in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"Ogiltigt booleskt värde: {v!r}")
 
 
 @dataclass(frozen=True)
@@ -15,6 +20,7 @@ class SSHTarget:
     host: str
     port: int
     user: str
+    patchmon_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,7 @@ def load_targets(path: str) -> dict[str, SSHTarget]:
             host=h.get("ssh_host", name),
             port=int(h.get("port", defaults.get("port", 22))),
             user=h.get("user", defaults.get("user", "aipatch")),
+            patchmon_id=str(h["patchmon_id"]) if h.get("patchmon_id") else None,
         )
     return out
 

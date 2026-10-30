@@ -6,11 +6,15 @@ import discord
 from .patchmon import Host
 
 
+def cut(s: str, n: int) -> str:
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
 def ask_embed(host: Host, summary: str, reminder: bool = False) -> discord.Embed:
     title = ("⏰ Påminnelse: " if reminder else "🔁 ") + f"{host.friendly_name} behöver startas om"
-    e = discord.Embed(title=title, description=summary, color=discord.Color.orange())
-    e.add_field(name="Host", value=f"{host.hostname} ({host.ip})", inline=True)
-    e.add_field(name="OS", value=host.os or "?", inline=True)
+    e = discord.Embed(title=cut(title, 256), description=cut(summary, 1500), color=discord.Color.orange())
+    e.add_field(name="Host", value=cut(f"{host.hostname} ({host.ip})", 200), inline=True)
+    e.add_field(name="OS", value=cut(host.os or "?", 200), inline=True)
     e.add_field(name="Uppdateringar", value=f"{host.updates_count} ({host.security_updates_count} säkerhet)",
                 inline=True)
     e.set_footer(text=f"PatchMon-id {host.id}")
@@ -20,13 +24,13 @@ def ask_embed(host: Host, summary: str, reminder: bool = False) -> discord.Embed
 def status_embed(old: discord.Embed | None, text: str, color: discord.Color) -> discord.Embed:
     e = old.copy() if old else discord.Embed()
     e.color = color
-    e.add_field(name="Status", value=text, inline=False)
+    e.add_field(name="Status", value=cut(text, 1000), inline=False)
     return e
 
 
 def unmanaged_embed(host: Host) -> discord.Embed:
     return discord.Embed(
-        title=f"ℹ️ {host.friendly_name} behöver startas om",
+        title=cut(f"ℹ️ {host.friendly_name} behöver startas om", 256),
         description="Hosten finns inte i hosts.yml, så boten kan inte starta om den. Gör det manuellt "
                     "eller lägg till den i allowlistan.",
         color=discord.Color.light_grey())

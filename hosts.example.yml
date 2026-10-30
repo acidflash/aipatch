@@ -1,4 +1,4 @@
-# Endast hosts listade här kan startas om. Nyckel = PatchMon hostname eller friendly_name.
+# Endast hosts listade här kan startas om. Nyckel = PatchMon hostname (måste vara unikt).
 defaults:
   user: aipatch
   port: 22
@@ -6,5 +6,6 @@ hosts:
   web01:
     ssh_host: 10.0.0.11
   db01:
+    patchmon_id: 3f2a...   # valfritt: lås till PatchMon-id
     ssh_host: db01.lan
     port: 2222
