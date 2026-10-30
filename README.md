@@ -1,20 +1,28 @@
 # aipatch
 
 Discord-bot som läser PatchMon, frågar om omstart (Approve/Decline) när en burk har `needs_reboot`,
-startar om via SSH vid Approve och påminner igen efter `REMIND_HOURS` vid Decline.
+startar om via Proxmox Datacenter Manager (PDM) vid Approve och påminner igen efter `REMIND_HOURS` vid Decline.
 En lokal LLM via Ollama skriver en kort motivering/riskbedömning i frågan.
-Alla hosts i PatchMon kan startas om (efter Approve) – ingen egen hostlista. SSH går mot hostens IP
-från PatchMon (annars hostname) och skyddas av strikt `known_hosts` samt kontroll att burkens
-`/etc/machine-id` matchar PatchMons `machine_id` innan omstart.
+Ingen SSH behövs – boten pratar bara med PatchMon, PDM, Discord och Ollama.
+
+**Koppling host → gäst:** PatchMon-hostens `hostname` (även kortnamn av FQDN) eller `friendly_name`
+matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes, annars ingen knapp.
+
+**Omstart:** PDM har ingen reboot-endpoint, så det görs som `shutdown` (ACPI) → vänta `stopped` →
+`start` → vänta `running`. Start försöks 3 gånger; misslyckas den larmar boten att gästen är avstängd.
+
+**Säkerhetskontroller före omstart:** gästen måste vara `running`, och har den statisk IP i
+Proxmox-config (`ipconfigN` för cloud-init, `netN` för LXC) måste den matcha PatchMons IP.
+Med DHCP går IP:n inte att se via PDM – då gäller bara namnmatchningen.
 
 ## Flöde
 | State | Betyder |
 |---|---|
 | `pending` | Fråga skickad, väntar på knapp |
 | `declined` | Nekad – ny fråga när påminnelsetiden passerat |
-| `rebooting` | Omstart pågår (väntar på nytt `boot_id`) |
+| `rebooting` | Omstart pågår (shutdown → start via PDM) |
 | `rebooted` | Klar – om PatchMon fortfarande flaggar efter `POST_REBOOT_GRACE_HOURS` frågar den igen |
-| `unmanaged` | PatchMon har ingen IP/hostname – bara info, ingen knapp |
+| `unmanaged` | Ingen unik VM/LXC i PDM med samma namn – bara info, ingen knapp |
 | `resolved` | PatchMon flaggar inte längre |
 
 Historik finns i tabellen `events` i `data/aipatch.db`.
@@ -32,39 +40,20 @@ Spara key + secret (secret visas bara en gång) i `.env`.
 4. Discord → Inställningar → Avancerat → **Utvecklarläge**. Högerklicka kanalen → *Kopiera kanal-ID* → `DISCORD_CHANNEL_ID`.
 5. Alla som ser kanalen kan trycka Approve/Decline – håll kanalen privat.
 
-### 3. SSH
-Styrs i `.env`:
+### 3. Proxmox Datacenter Manager
+1. PDM → **Access Control → API Token** → ny token, t.ex. `aipatch@pdm!bot`.
+2. Ge token behörighet **Resource.Audit + Resource.Manage** på `/resource` (eller per remote).
+   Tokens har inga rättigheter från början.
+3. Fyll i `PDM_URL` (t.ex. `https://pdm.lan:8443`), `PDM_TOKEN_ID`, `PDM_TOKEN_SECRET` i `.env`.
+4. Självsignerat cert: `echo | openssl s_client -connect <pdm>:8443 | openssl x509 > secrets/pdm-ca.pem`, sätt `PDM_CA_FILE=/secrets/pdm-ca.pem`.
+   Certet gäller bara PDM:s namn – finns det inte i DNS, sätt `PDM_HOSTNAME` + `PDM_IP` så mappas det i containern
+   (eller `PDM_VERIFY_TLS=false` om du accepterar risken).
+5. Döp VM/LXC i Proxmox likadant som hosten i PatchMon.
 
-| Variabel | Default | Betyder |
-|---|---|---|
-| `SSH_USER` | `aipatch` | Användare på burkarna |
-| `SSH_PORT` | `22` | Port |
-| `SSH_KEY` | `id_ed25519` | Privat nyckel – filnamn i `./secrets/` eller absolut sökväg i containern |
-| `SSH_KEY_PASSPHRASE` | – | Lösenfras om nyckeln är skyddad |
-| `KNOWN_HOSTS` | `known_hosts` | Fil i `./secrets/` |
-
-Saknas nyckel eller known_hosts varnar boten vid start. Exempel med befintlig nyckel:
-`cp ~/.ssh/id_ed25519 secrets/ && chmod 600 secrets/id_ed25519`.
-
-Ny nyckel:
+Test av token:
 ```bash
-mkdir -p secrets && ssh-keygen -t ed25519 -N '' -C aipatch -f secrets/id_ed25519
+curl -s -H "Authorization: PDMAPIToken=aipatch@pdm!bot:<secret>" https://pdm.lan:8443/api2/json/resources/list | head -c 300
 ```
-På varje burk:
-```bash
-sudo useradd -m -s /bin/bash aipatch
-sudo install -d -m 700 -o aipatch -g aipatch /home/aipatch/.ssh
-echo '<innehåll i secrets/id_ed25519.pub>' | sudo tee /home/aipatch/.ssh/authorized_keys
-sudo chown aipatch: /home/aipatch/.ssh/authorized_keys && sudo chmod 600 /home/aipatch/.ssh/authorized_keys
-echo 'aipatch ALL=(root) NOPASSWD: /usr/bin/systemctl reboot' | sudo tee /etc/sudoers.d/aipatch
-sudo chmod 440 /etc/sudoers.d/aipatch && sudo visudo -c
-```
-Host keys – boten vägrar burkar som saknas i `secrets/known_hosts`. Hämta för alla PatchMon-hosts
-(kör igen när nya hosts dykt upp i PatchMon; befintliga rader rörs inte):
-```bash
-docker compose run --rm -v ./secrets:/out -e KNOWN_HOSTS_OUT=/out/known_hosts aipatch python -m app.keyscan
-```
-Containern kör som `PUID`/`PGID` från `.env` – nyckeln ska ägas av den användaren: `chmod 600 secrets/id_ed25519`.
 
 ### 4. Ollama
 På Ollama-servern (t.ex. Mac mini): `ollama pull gemma4:12b-it-qat` och se till att den lyssnar på nätet –
@@ -74,7 +63,7 @@ macOS-appen: `launchctl setenv OLLAMA_HOST 0.0.0.0` och starta om Ollama. Testa 
 ### 5. Starta
 ```bash
 cp .env.example .env            # fyll i
-mkdir -p data secrets
+mkdir -p data
 echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env   # containern kör som du
 docker compose up -d --build
 docker compose logs -f

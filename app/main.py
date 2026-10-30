@@ -8,9 +8,9 @@ from . import config as cfgmod
 from .ai import Summarizer
 from .discord_ui import (RebootButton, ask_embed, ask_view, status_embed, ts,
                          unmanaged_embed)
-from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide, resolve_target
+from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
 from .patchmon import Host, PatchMon
-from .reboot import RebootError, load_key, reboot
+from .proxmox import PDM, Guest, find_guest, reboot
 from .store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -28,6 +28,9 @@ class Bot(discord.Client):
         self.store = Store(cfg.db_path)
         self.pm = PatchMon(cfg.patchmon_url, cfg.patchmon_key, cfg.patchmon_secret)
         self.ai = Summarizer(cfg.ollama_url, cfg.ollama_model)
+        self.pdm = PDM(cfg.pdm_url, cfg.pdm_token_id, cfg.pdm_token_secret, cfg.pdm_verify)
+        self.guests: list[Guest] = []
+        self.remote_errors: list[str] = []
         self.hosts: dict[str, Host] = {}
         self._tasks: set[asyncio.Task] = set()
 
@@ -45,8 +48,8 @@ class Bot(discord.Client):
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
 
-    def target_for(self, host: Host):
-        return resolve_target(host, self.cfg.ssh_user, self.cfg.ssh_port)
+    def target_for(self, host: Host) -> Guest | None:
+        return find_guest(host, self.guests)
 
     async def channel(self) -> discord.abc.Messageable:
         return self.get_channel(self.cfg.discord_channel_id) or await self.fetch_channel(
@@ -54,11 +57,8 @@ class Bot(discord.Client):
 
     async def poll_loop(self):
         await self.wait_until_ready()
-        log.info("Startad. DRY_RUN=%s, AI=%s, SSH-user=%s port=%d nyckel=%s", self.cfg.dry_run,
-                 self.cfg.ollama_model if self.cfg.ollama_url else "av",
-                 self.cfg.ssh_user, self.cfg.ssh_port, self.cfg.ssh_key_path)
-        for p in cfgmod.check_ssh(self.cfg):
-            log.warning("%s – Approve kommer att misslyckas tills det är fixat", p)
+        log.info("Startad. DRY_RUN=%s, AI=%s, PDM=%s", self.cfg.dry_run,
+                 self.cfg.ollama_model if self.cfg.ollama_url else "av", self.cfg.pdm_url)
         while not self.is_closed():
             try:
                 await self.poll_once()
@@ -68,7 +68,13 @@ class Bot(discord.Client):
 
     async def poll_once(self):
         hosts = await self.pm.hosts()
+        # utan gästlista vet vi inte vad som går att starta om – hoppa över hela varvet
+        self.guests, self.remote_errors = await self.pdm.guests()
         self.hosts = {h.id: h for h in hosts}
+        log.info("%d hosts i PatchMon, %d gäster i PDM", len(hosts), len(self.guests))
+        if self.remote_errors:
+            log.warning("PDM-remotes svarar inte: %s – inga omstarter/info för omatchade hosts",
+                        ", ".join(self.remote_errors))
         now = time.time()
         for h in hosts:
             try:
@@ -82,6 +88,8 @@ class Bot(discord.Client):
         if action == ASK:
             await self.ask(h, st)
         elif action == NOTIFY_UNMANAGED:
+            if self.remote_errors:
+                return  # gästen kan finnas på en remote som inte svarar just nu
             msg = await (await self.channel()).send(embed=unmanaged_embed(h))
             self.store.upsert(h.id, h.friendly_name, "unmanaged", msg.id)
             self.store.log(h.id, h.friendly_name, "unmanaged")
@@ -103,7 +111,8 @@ class Bot(discord.Client):
         # registrera före sändning så ett snabbt klick inte avvisas; återställ om sändningen faller
         self.store.upsert(h.id, h.friendly_name, "pending", None)
         try:
-            msg = await (await self.channel()).send(embed=ask_embed(h, summary, reminder),
+            msg = await (await self.channel()).send(embed=ask_embed(h, summary, reminder,
+                                                                      self.target_for(h)),
                                                     view=ask_view(h.id))
         except Exception:
             if prev:
@@ -149,7 +158,12 @@ class Bot(discord.Client):
         host = self.hosts.get(host_id)
         target = self.target_for(host) if host else None
         if not target:
-            await it.response.send_message("Hosten saknas i PatchMon eller har ingen adress.", ephemeral=True)
+            await it.response.send_message("Hittar ingen unik VM/LXC i Proxmox med det namnet.", ephemeral=True)
+            return
+        if self.remote_errors:
+            await it.response.send_message(
+                f"PDM-remotes svarar inte ({', '.join(self.remote_errors)}) – kan inte garantera att "
+                "rätt gäst matchas. Försök igen senare.", ephemeral=True)
             return
         if not self.store.transition(host_id, "pending", "rebooting"):
             await it.response.send_message("Redan hanterad.", ephemeral=True)
@@ -167,10 +181,9 @@ class Bot(discord.Client):
 
     async def do_reboot(self, host_id, name, message_id, target, who):
         try:
-            machine_id = str((await self.pm.info(host_id)).get("machine_id") or "")
-            key = load_key(self.cfg.ssh_key_path, self.cfg.ssh_key_passphrase)
-            result = await reboot(target, key, self.cfg.known_hosts_path,
-                                  self.cfg.reboot_timeout_min, self.cfg.dry_run, machine_id)
+            host = self.hosts.get(host_id)
+            result = await reboot(self.pdm, target, host.ip if host else "",
+                                  self.cfg.reboot_timeout_min, self.cfg.dry_run)
         except Exception as e:
             log.error("Omstart av %s misslyckades: %s", name, e)
             self.store.log(host_id, name, "reboot_failed", who, str(e))

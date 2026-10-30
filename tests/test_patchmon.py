@@ -14,12 +14,6 @@ def test_parse_hosts():
 
 
 
-def test_host_pattern():
-    from app.keyscan import host_pattern
-    assert host_pattern("10.0.0.1", 22) == "10.0.0.1"
-    assert host_pattern("10.0.0.1", 2222) == "[10.0.0.1]:2222"
-
-
 async def test_summarizer_ollama_and_fallback(monkeypatch):
     import httpx
     from app.ai import Summarizer
@@ -36,39 +30,3 @@ async def test_summarizer_ollama_and_fallback(monkeypatch):
     s.client = httpx.AsyncClient(base_url="http://x", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
     assert "3 säkerhetsuppdateringar" in await s.summarize(h, {"reboot_reason": "Kernel"})
     assert "3 säkerhetsuppdateringar" in await Summarizer("", "m").summarize(h, {})
-
-
-async def test_reboot_refuses_wrong_machine(monkeypatch):
-    import pytest
-    from app import reboot as rb
-    from app.config import SSHTarget
-
-    async def fake_ids(*a):
-        return ("boot1", "aaaa1111")
-    monkeypatch.setattr(rb, "_ids", fake_ids)
-    t = SSHTarget("10.0.0.1", 22, "aipatch")
-    with pytest.raises(rb.RebootError, match="Fel burk"):
-        await rb.reboot(t, "k", "kh", 1, True, "bbbb2222")
-    with pytest.raises(rb.RebootError, match="saknar machine_id"):
-        await rb.reboot(t, "k", "kh", 1, True, "")
-    assert "DRY_RUN" in await rb.reboot(t, "k", "kh", 1, True, "AAAA-1111")
-
-
-def test_secret_path_and_key_loading(tmp_path):
-    import asyncssh
-    import pytest
-    from app.config import secret_path
-    from app.reboot import RebootError, load_key
-    assert secret_path("id_ed25519") == "/secrets/id_ed25519"
-    assert secret_path("/keys/x") == "/keys/x"
-
-    k = asyncssh.generate_private_key("ssh-ed25519")
-    plain, enc = tmp_path / "plain", tmp_path / "enc"
-    k.write_private_key(str(plain))
-    k.write_private_key(str(enc), passphrase="hemligt")
-    assert load_key(str(plain)) is not None
-    assert load_key(str(enc), "hemligt") is not None
-    with pytest.raises(RebootError):
-        load_key(str(enc), None)
-    with pytest.raises(RebootError):
-        load_key(str(tmp_path / "saknas"))

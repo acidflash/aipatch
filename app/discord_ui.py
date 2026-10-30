@@ -13,13 +13,15 @@ def cut(s: str, n: int) -> str:
     return s if len(s) <= n else s[: n - 1] + "…"
 
 
-def ask_embed(host: Host, summary: str, reminder: bool = False) -> discord.Embed:
+def ask_embed(host: Host, summary: str, reminder: bool = False, guest=None) -> discord.Embed:
     title = ("⏰ Påminnelse: " if reminder else "🔁 ") + f"{host.friendly_name} behöver startas om"
     e = discord.Embed(title=cut(title, 256), description=cut(summary, 1500), color=discord.Color.orange())
     e.add_field(name="Host", value=cut(f"{host.hostname} ({host.ip})", 200), inline=True)
     e.add_field(name="OS", value=cut(host.os or "?", 200), inline=True)
     e.add_field(name="Uppdateringar", value=f"{host.updates_count} ({host.security_updates_count} säkerhet)",
                 inline=True)
+    if guest:
+        e.add_field(name="Startas om i Proxmox", value=cut(guest.label, 200), inline=False)
     e.set_footer(text=f"PatchMon-id {host.id}")
     return e
 
@@ -34,8 +36,8 @@ def status_embed(old: discord.Embed | None, text: str, color: discord.Color) -> 
 def unmanaged_embed(host: Host) -> discord.Embed:
     return discord.Embed(
         title=cut(f"ℹ️ {host.friendly_name} behöver startas om", 256),
-        description="PatchMon har ingen IP eller hostname för den, så boten kan inte starta om den. "
-                    "Gör det manuellt.",
+        description="Hittar ingen unik VM/LXC i Proxmox med samma namn, så boten kan inte starta om "
+                    "den. Gör det manuellt eller ge gästen samma namn som i PatchMon.",
         color=discord.Color.light_grey())
 
 

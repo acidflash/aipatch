@@ -3,9 +3,13 @@ services:
     build: .
     container_name: aipatch
     env_file: .env
-    # kör som ägaren av ./data och ./secrets (sätt PUID/PGID i .env, `id -u` / `id -g`)
+    # kör som ägaren av ./data (sätt PUID/PGID i .env, `id -u` / `id -g`)
     user: "${PUID:-1000}:${PGID:-1000}"
     volumes:
       - ./data:/data
+      # valfritt: CA-cert för PDM (PDM_CA_FILE=/secrets/pdm-ca.pem)
       - ./secrets:/secrets:ro
+    # PDM-certet gäller bara dess namn; om namnet inte finns i DNS, mappa det här (PDM_HOSTNAME/PDM_IP i .env)
+    extra_hosts:
+      - "${PDM_HOSTNAME:-pdm.invalid}:${PDM_IP:-127.0.0.1}"
     restart: unless-stopped

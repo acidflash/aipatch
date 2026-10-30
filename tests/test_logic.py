@@ -56,18 +56,6 @@ def test_store_transition_is_atomic(tmp_path):
 
 
 
-def test_resolve_target_from_patchmon():
-    from app.logic import resolve_target
-    from app.patchmon import Host
-
-    def H(ip, hn):
-        return Host("1", hn, hn, ip, True, 0, 0, "")
-    t = resolve_target(H("10.0.0.1", "web01"), "aipatch", 2222)
-    assert (t.host, t.port, t.user) == ("10.0.0.1", 2222, "aipatch")
-    assert resolve_target(H("", "web01"), "u", 22).host == "web01"
-    assert resolve_target(H("", ""), "u", 22) is None
-
-
 def test_strict_bools():
     import pytest
     from app.config import _bool
