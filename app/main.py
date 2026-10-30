@@ -10,7 +10,7 @@ from .discord_ui import (RebootButton, ask_embed, ask_view, status_embed, ts,
                          unmanaged_embed)
 from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide, resolve_target
 from .patchmon import Host, PatchMon
-from .reboot import RebootError, reboot
+from .reboot import RebootError, load_key, reboot
 from .store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -54,8 +54,11 @@ class Bot(discord.Client):
 
     async def poll_loop(self):
         await self.wait_until_ready()
-        log.info("Startad. DRY_RUN=%s, AI=%s", self.cfg.dry_run,
-                 self.cfg.ollama_model if self.cfg.ollama_url else "av")
+        log.info("Startad. DRY_RUN=%s, AI=%s, SSH-user=%s port=%d nyckel=%s", self.cfg.dry_run,
+                 self.cfg.ollama_model if self.cfg.ollama_url else "av",
+                 self.cfg.ssh_user, self.cfg.ssh_port, self.cfg.ssh_key_path)
+        for p in cfgmod.check_ssh(self.cfg):
+            log.warning("%s – Approve kommer att misslyckas tills det är fixat", p)
         while not self.is_closed():
             try:
                 await self.poll_once()
@@ -173,7 +176,8 @@ class Bot(discord.Client):
     async def do_reboot(self, host_id, name, message_id, target, who):
         try:
             machine_id = str((await self.pm.info(host_id)).get("machine_id") or "")
-            result = await reboot(target, self.cfg.ssh_key_path, self.cfg.known_hosts_path,
+            key = load_key(self.cfg.ssh_key_path, self.cfg.ssh_key_passphrase)
+            result = await reboot(target, key, self.cfg.known_hosts_path,
                                   self.cfg.reboot_timeout_min, self.cfg.dry_run, machine_id)
         except Exception as e:
             log.error("Omstart av %s misslyckades: %s", name, e)

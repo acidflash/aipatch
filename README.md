@@ -33,6 +33,20 @@ Spara key + secret (secret visas bara en gång) i `.env`.
 5. Skapa rollen `patch-admin` (eller vad du sätter i `DISCORD_APPROVER_ROLE`) och ge den till de som får godkänna.
 
 ### 3. SSH
+Styrs i `.env`:
+
+| Variabel | Default | Betyder |
+|---|---|---|
+| `SSH_USER` | `aipatch` | Användare på burkarna |
+| `SSH_PORT` | `22` | Port |
+| `SSH_KEY` | `id_ed25519` | Privat nyckel – filnamn i `./secrets/` eller absolut sökväg i containern |
+| `SSH_KEY_PASSPHRASE` | – | Lösenfras om nyckeln är skyddad |
+| `KNOWN_HOSTS` | `known_hosts` | Fil i `./secrets/` |
+
+Saknas nyckel eller known_hosts varnar boten vid start. Exempel med befintlig nyckel:
+`cp ~/.ssh/id_ed25519 secrets/ && sudo chown 1000 secrets/id_ed25519 && chmod 600 secrets/id_ed25519`.
+
+Ny nyckel:
 ```bash
 mkdir -p secrets && ssh-keygen -t ed25519 -N '' -C aipatch -f secrets/id_ed25519
 ```

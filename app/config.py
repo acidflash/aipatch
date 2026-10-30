@@ -39,8 +39,24 @@ class Config:
     dry_run: bool
     db_path: str
     ssh_key_path: str
+    ssh_key_passphrase: str | None
     known_hosts_path: str
 
+
+
+def secret_path(v: str) -> str:
+    """Filnamn i ./secrets (monteras på /secrets) eller absolut sökväg i containern."""
+    return v if os.path.isabs(v) else os.path.join("/secrets", v)
+
+
+def check_ssh(cfg: "Config") -> list[str]:
+    problems = []
+    for label, path in (("SSH-nyckel", cfg.ssh_key_path), ("known_hosts", cfg.known_hosts_path)):
+        if not os.path.isfile(path):
+            problems.append(f"{label} saknas: {path}")
+        elif not os.access(path, os.R_OK):
+            problems.append(f"{label} är inte läsbar för uid {os.getuid()}: {path}")
+    return problems
 
 
 def load() -> Config:
@@ -62,6 +78,7 @@ def load() -> Config:
         reboot_timeout_min=float(e.get("REBOOT_TIMEOUT_MIN", 10)),
         dry_run=_bool(e.get("DRY_RUN"), True),
         db_path=e.get("DB_PATH", "/data/aipatch.db"),
-        ssh_key_path=e.get("SSH_KEY_PATH", "/secrets/id_ed25519"),
-        known_hosts_path=e.get("KNOWN_HOSTS_PATH", "/secrets/known_hosts"),
+        ssh_key_path=secret_path(e.get("SSH_KEY") or e.get("SSH_KEY_PATH") or "id_ed25519"),
+        ssh_key_passphrase=e.get("SSH_KEY_PASSPHRASE") or None,
+        known_hosts_path=secret_path(e.get("KNOWN_HOSTS") or e.get("KNOWN_HOSTS_PATH") or "known_hosts"),
     )

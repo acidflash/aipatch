@@ -14,10 +14,18 @@ class RebootError(Exception):
     pass
 
 
-async def _connect(t: SSHTarget, key: str, known_hosts: str):
+async def _connect(t: SSHTarget, key, known_hosts: str):
     return await asyncio.wait_for(asyncssh.connect(
         t.host, port=t.port, username=t.user, client_keys=[key], known_hosts=known_hosts,
+        agent_path=None,
     ), timeout=15)
+
+
+def load_key(path: str, passphrase: str | None = None):
+    try:
+        return asyncssh.read_private_key(path, passphrase)
+    except (OSError, asyncssh.KeyImportError, asyncssh.KeyEncryptionError) as e:
+        raise RebootError(f"Kan inte läsa SSH-nyckel {path}: {e}") from e
 
 
 async def _ids(t: SSHTarget, key: str, known_hosts: str) -> tuple[str, str]:

@@ -52,3 +52,23 @@ async def test_reboot_refuses_wrong_machine(monkeypatch):
     with pytest.raises(rb.RebootError, match="saknar machine_id"):
         await rb.reboot(t, "k", "kh", 1, True, "")
     assert "DRY_RUN" in await rb.reboot(t, "k", "kh", 1, True, "AAAA-1111")
+
+
+def test_secret_path_and_key_loading(tmp_path):
+    import asyncssh
+    import pytest
+    from app.config import secret_path
+    from app.reboot import RebootError, load_key
+    assert secret_path("id_ed25519") == "/secrets/id_ed25519"
+    assert secret_path("/keys/x") == "/keys/x"
+
+    k = asyncssh.generate_private_key("ssh-ed25519")
+    plain, enc = tmp_path / "plain", tmp_path / "enc"
+    k.write_private_key(str(plain))
+    k.write_private_key(str(enc), passphrase="hemligt")
+    assert load_key(str(plain)) is not None
+    assert load_key(str(enc), "hemligt") is not None
+    with pytest.raises(RebootError):
+        load_key(str(enc), None)
+    with pytest.raises(RebootError):
+        load_key(str(tmp_path / "saknas"))
