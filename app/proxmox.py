@@ -118,7 +118,9 @@ class PDM:
         return {"node": g.node} if g.node else {}
 
     async def config(self, g: Guest) -> dict:
-        return await self._req("GET", f"{self._base(g)}/config", params=self._node(g)) or {}
+        # PDM kräver state (active = gällande config, pending = ej applicerade ändringar)
+        return await self._req("GET", f"{self._base(g)}/config",
+                               params={"state": "active", **self._node(g)}) or {}
 
     async def status(self, g: Guest) -> dict:
         return await self._req("GET", f"{self._base(g)}/status", params=self._node(g)) or {}

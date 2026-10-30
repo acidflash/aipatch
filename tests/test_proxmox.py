@@ -76,6 +76,8 @@ class FakePDM:
         self.calls.append((req.method, path))
         assert req.headers["Authorization"] == "PDMAPIToken=u@pdm!t:s"
         if path.endswith("/config"):
+            if req.url.params.get("state") != "active":  # som riktiga PDM
+                return httpx.Response(400, text="'state': parameter is missing and it is not optional")
             return httpx.Response(200, json={"data": self.cfg})
         if path.endswith("/status"):
             return httpx.Response(200, json={"data": {"status": self.state}})
