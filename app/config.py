@@ -27,7 +27,6 @@ class Config:
     patchmon_secret: str
     discord_token: str
     discord_channel_id: int
-    approver_role: str
     ollama_url: str
     ollama_model: str
     ssh_user: str
@@ -67,7 +66,6 @@ def load() -> Config:
         patchmon_secret=e["PATCHMON_TOKEN_SECRET"],
         discord_token=e["DISCORD_TOKEN"],
         discord_channel_id=int(e["DISCORD_CHANNEL_ID"]),
-        approver_role=e.get("DISCORD_APPROVER_ROLE", "patch-admin"),
         ollama_url=e.get("OLLAMA_URL", ""),
         ollama_model=e.get("OLLAMA_MODEL", "gemma4:12b-it-qat"),
         ssh_user=e.get("SSH_USER", "aipatch"),

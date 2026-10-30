@@ -126,15 +126,7 @@ class Bot(discord.Client):
         except discord.HTTPException as e:
             log.warning("Kunde inte redigera meddelande %s: %s", message_id, e)
 
-    def is_approver(self, user) -> bool:
-        roles = getattr(user, "roles", [])
-        return any(r.name == self.cfg.approver_role for r in roles)
-
     async def on_reboot_button(self, it: discord.Interaction, action: str, host_id: str):
-        if not self.is_approver(it.user):
-            await it.response.send_message(
-                f"Du behöver rollen `{self.cfg.approver_role}`.", ephemeral=True)
-            return
         st = self.store.get(host_id)
         if not st or st.message_id not in (it.message.id, None):
             await it.response.send_message("Frågan är inte längre aktuell.", ephemeral=True)

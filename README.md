@@ -30,7 +30,7 @@ Spara key + secret (secret visas bara en gång) i `.env`.
 2. Inga privilegierade intents behövs.
 3. **OAuth2 → URL Generator**: scope `bot`, rättigheter *View Channel, Send Messages, Embed Links, Read Message History*. Öppna länken och bjud in boten.
 4. Discord → Inställningar → Avancerat → **Utvecklarläge**. Högerklicka kanalen → *Kopiera kanal-ID* → `DISCORD_CHANNEL_ID`.
-5. Skapa rollen `patch-admin` (eller vad du sätter i `DISCORD_APPROVER_ROLE`) och ge den till de som får godkänna.
+5. Alla som ser kanalen kan trycka Approve/Decline – håll kanalen privat.
 
 ### 3. SSH
 Styrs i `.env`:
