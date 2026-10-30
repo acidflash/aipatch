@@ -45,7 +45,7 @@ async def main():
             try:
                 key = await asyncio.wait_for(asyncssh.get_server_host_key(t.host, t.port), 10)
             except (OSError, asyncssh.Error, asyncio.TimeoutError) as e:
-                print(f"! {h.friendly_name} ({pat}): {e}")
+                print(f"! {h.friendly_name} ({pat}): {type(e).__name__} {e}".rstrip())
                 continue
             line = key.export_public_key("openssh").decode().split()
             f.write(f"{pat} {line[0]} {line[1]}\n")
