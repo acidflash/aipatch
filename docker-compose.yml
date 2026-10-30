@@ -1,0 +1,10 @@
+services:
+  aipatch:
+    build: .
+    container_name: aipatch
+    env_file: .env
+    volumes:
+      - ./data:/data
+      - ./secrets:/secrets:ro
+      - ./hosts.yml:/config/hosts.yml:ro
+    restart: unless-stopped

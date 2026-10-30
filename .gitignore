@@ -1,0 +1,6 @@
+.env
+data/
+secrets/
+hosts.yml
+__pycache__/
+.pytest_cache/

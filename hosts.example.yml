@@ -1,0 +1,10 @@
+# Endast hosts listade här kan startas om. Nyckel = PatchMon hostname eller friendly_name.
+defaults:
+  user: aipatch
+  port: 22
+hosts:
+  web01:
+    ssh_host: 10.0.0.11
+  db01:
+    ssh_host: db01.lan
+    port: 2222

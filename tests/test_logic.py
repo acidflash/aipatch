@@ -1,0 +1,55 @@
+import time
+
+from app.logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
+from app.store import HostState, Store
+
+NOW = 1_000_000.0
+
+
+def st(state, remind_at=None):
+    return HostState("h1", "web01", state, 42, remind_at)
+
+
+def test_new_managed_host_is_asked():
+    assert decide(True, None, True, NOW) == ASK
+
+
+def test_new_unmanaged_host_gets_info_only():
+    assert decide(True, None, False, NOW) == NOTIFY_UNMANAGED
+    assert decide(True, st("unmanaged"), False, NOW) is None
+
+
+def test_unmanaged_becomes_managed():
+    assert decide(True, st("unmanaged"), True, NOW) == ASK
+
+
+def test_pending_and_rebooting_do_not_spam():
+    assert decide(True, st("pending"), True, NOW) is None
+    assert decide(True, st("rebooting"), True, NOW) is None
+
+
+def test_declined_reminds_after_remind_at():
+    assert decide(True, st("declined", NOW + 10), True, NOW) is None
+    assert decide(True, st("declined", NOW - 1), True, NOW) == ASK
+
+
+def test_rebooted_but_still_flagged_after_grace():
+    assert decide(True, st("rebooted", NOW + 10), True, NOW) is None
+    assert decide(True, st("rebooted", NOW - 1), True, NOW) == ASK
+
+
+def test_resolve_when_flag_clears():
+    for s in ("pending", "declined", "rebooted", "unmanaged"):
+        assert decide(False, st(s), True, NOW) == RESOLVE
+    assert decide(False, st("rebooting"), True, NOW) is None
+    assert decide(False, st("resolved"), True, NOW) is None
+    assert decide(False, None, True, NOW) is None
+
+
+def test_store_transition_is_atomic(tmp_path):
+    s = Store(str(tmp_path / "t.db"))
+    s.upsert("h1", "web01", "pending", 1)
+    assert s.transition("h1", "pending", "rebooting")
+    assert not s.transition("h1", "pending", "declined", time.time())  # dubbelklick
+    assert s.get("h1").state == "rebooting"
+    assert s.get("h1").message_id == 1

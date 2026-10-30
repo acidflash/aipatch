@@ -1,0 +1,65 @@
+import re
+from datetime import datetime
+
+import discord
+
+from .patchmon import Host
+
+
+def ask_embed(host: Host, summary: str, reminder: bool = False) -> discord.Embed:
+    title = ("⏰ Påminnelse: " if reminder else "🔁 ") + f"{host.friendly_name} behöver startas om"
+    e = discord.Embed(title=title, description=summary, color=discord.Color.orange())
+    e.add_field(name="Host", value=f"{host.hostname} ({host.ip})", inline=True)
+    e.add_field(name="OS", value=host.os or "?", inline=True)
+    e.add_field(name="Uppdateringar", value=f"{host.updates_count} ({host.security_updates_count} säkerhet)",
+                inline=True)
+    e.set_footer(text=f"PatchMon-id {host.id}")
+    return e
+
+
+def status_embed(old: discord.Embed | None, text: str, color: discord.Color) -> discord.Embed:
+    e = old.copy() if old else discord.Embed()
+    e.color = color
+    e.add_field(name="Status", value=text, inline=False)
+    return e
+
+
+def unmanaged_embed(host: Host) -> discord.Embed:
+    return discord.Embed(
+        title=f"ℹ️ {host.friendly_name} behöver startas om",
+        description="Hosten finns inte i hosts.yml, så boten kan inte starta om den. Gör det manuellt "
+                    "eller lägg till den i allowlistan.",
+        color=discord.Color.light_grey())
+
+
+def ts(epoch: float) -> str:
+    return f"<t:{int(epoch)}:f>"
+
+
+class RebootButton(discord.ui.DynamicItem[discord.ui.Button],
+                   template=r"aipatch:(?P<action>approve|decline):(?P<host_id>[\w-]+)"):
+    def __init__(self, action: str, host_id: str):
+        style = discord.ButtonStyle.success if action == "approve" else discord.ButtonStyle.danger
+        label = "Approve" if action == "approve" else "Decline"
+        super().__init__(discord.ui.Button(label=label, style=style,
+                                           custom_id=f"aipatch:{action}:{host_id}"))
+        self.action = action
+        self.host_id = host_id
+
+    @classmethod
+    async def from_custom_id(cls, interaction, item, match: re.Match):
+        return cls(match["action"], match["host_id"])
+
+    async def callback(self, interaction: discord.Interaction):
+        await interaction.client.on_reboot_button(interaction, self.action, self.host_id)
+
+
+def ask_view(host_id: str) -> discord.ui.View:
+    v = discord.ui.View(timeout=None)
+    v.add_item(RebootButton("approve", host_id))
+    v.add_item(RebootButton("decline", host_id))
+    return v
+
+
+def now_str() -> str:
+    return datetime.now().strftime("%Y-%m-%d %H:%M")

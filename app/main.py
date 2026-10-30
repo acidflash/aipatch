@@ -1,0 +1,170 @@
+import asyncio
+import logging
+import time
+
+import discord
+
+from . import config as cfgmod
+from .ai import Summarizer
+from .discord_ui import (RebootButton, ask_embed, ask_view, status_embed, ts,
+                         unmanaged_embed)
+from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
+from .patchmon import Host, PatchMon
+from .reboot import RebootError, reboot
+from .store import Store
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+log = logging.getLogger("aipatch")
+
+
+class Bot(discord.Client):
+    def __init__(self, cfg: cfgmod.Config):
+        super().__init__(intents=discord.Intents.default())
+        self.cfg = cfg
+        self.store = Store(cfg.db_path)
+        self.pm = PatchMon(cfg.patchmon_url, cfg.patchmon_key, cfg.patchmon_secret)
+        self.ai = Summarizer(cfg.anthropic_key, cfg.ai_model)
+        self.hosts: dict[str, Host] = {}
+        self._tasks: set[asyncio.Task] = set()
+
+    async def setup_hook(self):
+        self.add_dynamic_items(RebootButton)
+        # Omstart som avbröts av att boten själv startades om: vänta grace och fråga igen vid behov
+        for st in self.store.all_active():
+            if st.state == "rebooting":
+                self.store.transition(st.host_id, "rebooting", "rebooted",
+                                      time.time() + self.cfg.post_reboot_grace_hours * 3600)
+        self._spawn(self.poll_loop())
+
+    def _spawn(self, coro):
+        t = asyncio.create_task(coro)
+        self._tasks.add(t)
+        t.add_done_callback(self._tasks.discard)
+
+    def target_for(self, host: Host):
+        t = self.cfg.targets
+        return t.get(host.hostname.lower()) or t.get(host.friendly_name.lower())
+
+    async def channel(self) -> discord.abc.Messageable:
+        return self.get_channel(self.cfg.discord_channel_id) or await self.fetch_channel(
+            self.cfg.discord_channel_id)
+
+    async def poll_loop(self):
+        await self.wait_until_ready()
+        log.info("Startad. DRY_RUN=%s, %d hosts i allowlist", self.cfg.dry_run, len(self.cfg.targets))
+        while not self.is_closed():
+            try:
+                await self.poll_once()
+            except Exception:
+                log.exception("Poll misslyckades")
+            await asyncio.sleep(self.cfg.poll_interval_min * 60)
+
+    async def poll_once(self):
+        hosts = await self.pm.hosts()
+        self.hosts = {h.id: h for h in hosts}
+        now = time.time()
+        for h in hosts:
+            st = self.store.get(h.id)
+            action = decide(h.needs_reboot, st, self.target_for(h) is not None, now)
+            if action == ASK:
+                await self.ask(h, reminder=st is not None and st.state in ("declined", "rebooted"))
+            elif action == NOTIFY_UNMANAGED:
+                msg = await (await self.channel()).send(embed=unmanaged_embed(h))
+                self.store.upsert(h.id, h.friendly_name, "unmanaged", msg.id)
+                self.store.log(h.id, h.friendly_name, "unmanaged")
+            elif action == RESOLVE:
+                await self.edit_message(st.message_id, "✅ Behöver inte längre startas om",
+                                        discord.Color.green())
+                self.store.upsert(h.id, h.friendly_name, "resolved")
+                self.store.log(h.id, h.friendly_name, "resolved")
+
+    async def ask(self, h: Host, reminder: bool):
+        try:
+            system = await self.pm.system(h.id)
+        except Exception as e:
+            log.warning("Kunde inte hämta system-info för %s: %s", h.friendly_name, e)
+            system = {}
+        summary = await self.ai.summarize(h, system)
+        msg = await (await self.channel()).send(embed=ask_embed(h, summary, reminder), view=ask_view(h.id))
+        self.store.upsert(h.id, h.friendly_name, "pending", msg.id)
+        self.store.log(h.id, h.friendly_name, "asked", detail="reminder" if reminder else "")
+        log.info("Frågade om omstart av %s", h.friendly_name)
+
+    async def edit_message(self, message_id: int | None, text: str, color: discord.Color):
+        if not message_id:
+            return
+        try:
+            ch = await self.channel()
+            msg = await ch.fetch_message(message_id)
+            await msg.edit(embed=status_embed(msg.embeds[0] if msg.embeds else None, text, color),
+                           view=None)
+        except discord.HTTPException as e:
+            log.warning("Kunde inte redigera meddelande %s: %s", message_id, e)
+
+    def is_approver(self, user) -> bool:
+        roles = getattr(user, "roles", [])
+        return any(r.name == self.cfg.approver_role for r in roles)
+
+    async def on_reboot_button(self, it: discord.Interaction, action: str, host_id: str):
+        if not self.is_approver(it.user):
+            await it.response.send_message(
+                f"Du behöver rollen `{self.cfg.approver_role}`.", ephemeral=True)
+            return
+        st = self.store.get(host_id)
+        if not st or st.message_id != it.message.id:
+            await it.response.send_message("Frågan är inte längre aktuell.", ephemeral=True)
+            return
+        who = it.user.display_name
+        old = it.message.embeds[0] if it.message.embeds else None
+
+        if action == "decline":
+            remind_at = time.time() + self.cfg.remind_hours * 3600
+            if not self.store.transition(host_id, "pending", "declined", remind_at):
+                await it.response.send_message("Redan hanterad.", ephemeral=True)
+                return
+            self.store.log(host_id, st.name, "declined", who)
+            await it.response.edit_message(
+                embed=status_embed(old, f"❌ Nekad av {who}. Påminner {ts(remind_at)}",
+                                   discord.Color.red()), view=None)
+            log.info("%s nekade omstart av %s", who, st.name)
+            return
+
+        host = self.hosts.get(host_id)
+        target = self.target_for(host) if host else None
+        if not target:
+            await it.response.send_message("Hosten finns inte i allowlistan.", ephemeral=True)
+            return
+        if not self.store.transition(host_id, "pending", "rebooting"):
+            await it.response.send_message("Redan hanterad.", ephemeral=True)
+            return
+        self.store.log(host_id, st.name, "approved", who)
+        await it.response.edit_message(
+            embed=status_embed(old, f"🔄 Godkänd av {who} – startar om...", discord.Color.blurple()),
+            view=None)
+        log.info("%s godkände omstart av %s", who, st.name)
+        self._spawn(self.do_reboot(host_id, st.name, st.message_id, target, who))
+
+    async def do_reboot(self, host_id, name, message_id, target, who):
+        try:
+            result = await reboot(target, self.cfg.ssh_key_path, self.cfg.known_hosts_path,
+                                  self.cfg.reboot_timeout_min, self.cfg.dry_run)
+        except Exception as e:
+            log.error("Omstart av %s misslyckades: %s", name, e)
+            self.store.log(host_id, name, "reboot_failed", who, str(e))
+            self.store.transition(host_id, "rebooting", "declined", time.time())  # ny fråga nästa poll
+            await self.edit_message(message_id, f"⚠️ Omstart misslyckades: {e}", discord.Color.red())
+            return
+        grace = time.time() + self.cfg.post_reboot_grace_hours * 3600
+        self.store.transition(host_id, "rebooting", "rebooted", grace)
+        self.store.log(host_id, name, "rebooted", who, result)
+        await self.edit_message(message_id, f"✅ {result} (godkänd av {who})", discord.Color.green())
+        log.info("%s: %s", name, result)
+
+
+def main():
+    cfg = cfgmod.load()
+    Bot(cfg).run(cfg.discord_token, log_handler=None)
+
+
+if __name__ == "__main__":
+    main()

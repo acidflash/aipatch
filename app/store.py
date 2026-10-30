@@ -1,0 +1,68 @@
+"""SQLite-state per host.
+
+States:
+  pending    fråga skickad, väntar på knapp
+  declined   nekad, ny fråga när remind_at passerat
+  rebooting  omstart pågår
+  rebooted   omstart lyckad, väntar på att PatchMon slutar flagga (remind_at = grace)
+  unmanaged  host saknas i hosts.yml, info skickad
+  resolved   behöver inte längre omstart
+"""
+import sqlite3
+import time
+from dataclasses import dataclass
+
+
+@dataclass
+class HostState:
+    host_id: str
+    name: str
+    state: str
+    message_id: int | None
+    remind_at: float | None
+
+
+class Store:
+    def __init__(self, path: str):
+        self.db = sqlite3.connect(path, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS host_state(
+                host_id TEXT PRIMARY KEY, name TEXT, state TEXT NOT NULL,
+                message_id INTEGER, remind_at REAL, updated_at REAL);
+            CREATE TABLE IF NOT EXISTS events(
+                id INTEGER PRIMARY KEY, ts REAL, host_id TEXT, name TEXT,
+                action TEXT, actor TEXT, detail TEXT);
+        """)
+
+    def get(self, host_id: str) -> HostState | None:
+        r = self.db.execute("SELECT * FROM host_state WHERE host_id=?", (host_id,)).fetchone()
+        if not r:
+            return None
+        return HostState(r["host_id"], r["name"], r["state"], r["message_id"], r["remind_at"])
+
+    def all_active(self) -> list[HostState]:
+        rows = self.db.execute("SELECT * FROM host_state WHERE state!='resolved'").fetchall()
+        return [HostState(r["host_id"], r["name"], r["state"], r["message_id"], r["remind_at"]) for r in rows]
+
+    def upsert(self, host_id: str, name: str, state: str, message_id: int | None = None,
+               remind_at: float | None = None):
+        self.db.execute("""
+            INSERT INTO host_state(host_id,name,state,message_id,remind_at,updated_at)
+            VALUES(?,?,?,?,?,?)
+            ON CONFLICT(host_id) DO UPDATE SET name=excluded.name, state=excluded.state,
+              message_id=excluded.message_id, remind_at=excluded.remind_at,
+              updated_at=excluded.updated_at
+        """, (host_id, name, state, message_id, remind_at, time.time()))
+
+    def transition(self, host_id: str, from_state: str, to_state: str,
+                   remind_at: float | None = None) -> bool:
+        """Atomisk övergång; False om state redan ändrats (t.ex. dubbelklick)."""
+        cur = self.db.execute(
+            "UPDATE host_state SET state=?, remind_at=?, updated_at=? WHERE host_id=? AND state=?",
+            (to_state, remind_at, time.time(), host_id, from_state))
+        return cur.rowcount == 1
+
+    def log(self, host_id: str, name: str, action: str, actor: str = "", detail: str = ""):
+        self.db.execute("INSERT INTO events(ts,host_id,name,action,actor,detail) VALUES(?,?,?,?,?,?)",
+                        (time.time(), host_id, name, action, actor, detail))
