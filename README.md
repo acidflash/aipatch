@@ -49,6 +49,8 @@ Spara key + secret (secret visas bara en gång) i `.env`.
    Certet gäller bara PDM:s namn – finns det inte i DNS, sätt `PDM_HOSTNAME` + `PDM_IP` så mappas det i containern
    (eller `PDM_VERIFY_TLS=false` om du accepterar risken).
 5. Döp VM/LXC i Proxmox likadant som hosten i PatchMon.
+6. Sätt `EXCLUDE_HOSTS` till burken boten kör på (om den är en gäst). PDM själv undantas automatiskt –
+   en avstängd PDM eller bot kan inte starta sig igen.
 
 Test av token:
 ```bash

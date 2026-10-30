@@ -33,6 +33,23 @@ def test_parse_resources():
     assert flat[0].remote == "x" and flat[0].vmid == 5
 
 
+def test_parse_real_pdm_format():
+    data = [
+        {"remote": "pbs", "resources": [{"type": "pbs-node", "id": "remote/pbs/node/localhost", "name": "localhost"}]},
+        {"remote": "PVE01", "resources": [
+            {"type": "pve-qemu", "id": "remote/PVE01/guest/100", "vmid": 100, "name": "docker-vm-01",
+             "node": "pve01", "status": "stopped", "template": False},
+            {"type": "pve-lxc", "id": "remote/PVE01/guest/105", "vmid": 105, "name": "irc", "node": "pve01",
+             "status": "running", "template": False},
+            {"type": "pve-node", "id": "remote/PVE01/node/pve01", "name": "pve01"},
+            {"type": "pve-storage", "id": "remote/PVE01/storage/pve01/local", "name": "local"},
+        ]},
+    ]
+    gs = parse_resources(data)
+    assert [(g.remote, g.vmid, g.type, g.name) for g in gs] == [
+        ("PVE01", 100, "qemu", "docker-vm-01"), ("PVE01", 105, "lxc", "irc")]
+
+
 def test_find_guest():
     gs = parse_resources(RES)
     assert find_guest(H("Teleport"), gs).vmid == 101

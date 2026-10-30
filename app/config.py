@@ -26,6 +26,7 @@ class Config:
     pdm_token_id: str
     pdm_token_secret: str
     pdm_verify: bool | str
+    exclude_hosts: frozenset[str]
     poll_interval_min: float
     remind_hours: float
     post_reboot_grace_hours: float
@@ -34,6 +35,17 @@ class Config:
     db_path: str
 
 
+
+
+def exclude_set(raw: str, pdm_url: str, pdm_hostname: str) -> frozenset[str]:
+    """Hosts som aldrig får stängas av: EXCLUDE_HOSTS + PDM själv (kan inte starta sig igen)."""
+    from urllib.parse import urlparse
+    names = {n.strip().lower() for n in raw.split(",") if n.strip()}
+    for h in (urlparse(pdm_url).hostname or "", pdm_hostname):
+        if h and not h.replace(".", "").isdigit():
+            names.add(h.lower())
+            names.add(h.split(".")[0].lower())
+    return frozenset(names)
 
 
 def load() -> Config:
@@ -51,6 +63,7 @@ def load() -> Config:
         pdm_token_secret=e["PDM_TOKEN_SECRET"],
         # PDM_CA_FILE (sökväg i containern) vinner över PDM_VERIFY_TLS
         pdm_verify=e.get("PDM_CA_FILE") or _bool(e.get("PDM_VERIFY_TLS"), True),
+        exclude_hosts=exclude_set(e.get("EXCLUDE_HOSTS", ""), e["PDM_URL"], e.get("PDM_HOSTNAME", "")),
         poll_interval_min=float(e.get("POLL_INTERVAL_MIN", 15)),
         remind_hours=float(e.get("REMIND_HOURS", 24)),
         post_reboot_grace_hours=float(e.get("POST_REBOOT_GRACE_HOURS", 2)),

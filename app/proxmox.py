@@ -48,7 +48,8 @@ def parse_resources(data) -> list[Guest]:
     out: list[Guest] = []
 
     def add(r: dict, remote: str | None):
-        if r.get("type") not in ("qemu", "lxc"):
+        kind = str(r.get("type") or "").removeprefix("pve-")  # PDM: pve-qemu / pve-lxc
+        if kind not in ("qemu", "lxc"):
             return
         m = _ID_RE.search(str(r.get("id", "")))
         rem = remote or (m["remote"] if m else None)
@@ -57,7 +58,7 @@ def parse_resources(data) -> list[Guest]:
             return
         if r.get("template"):
             return
-        out.append(Guest(rem, int(vmid), r["type"], str(r.get("name") or ""),
+        out.append(Guest(rem, int(vmid), kind, str(r.get("name") or ""),
                          r.get("node"), str(r.get("status") or "")))
 
     for item in data or []:

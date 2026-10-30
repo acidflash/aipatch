@@ -64,3 +64,10 @@ def test_strict_bools():
     with pytest.raises(ValueError):
         _bool("treu", True)
     assert parse_hosts({"hosts": [{"id": 1, "needs_reboot": "false"}]})[0].needs_reboot is False
+
+
+def test_exclude_set():
+    from app.config import exclude_set
+    s = exclude_set("AI-Build, foo ", "https://proxmox-datacenter-manager.example.lan:8443", "")
+    assert {"ai-build", "foo", "proxmox-datacenter-manager", "proxmox-datacenter-manager.example.lan"} <= s
+    assert exclude_set("", "https://10.0.0.245:8443", "") == frozenset()

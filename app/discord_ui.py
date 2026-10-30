@@ -33,11 +33,14 @@ def status_embed(old: discord.Embed | None, text: str, color: discord.Color) -> 
     return e
 
 
-def unmanaged_embed(host: Host) -> discord.Embed:
+def unmanaged_embed(host: Host, excluded: bool = False) -> discord.Embed:
+    why = ("Hosten är undantagen (EXCLUDE_HOSTS eller PDM själv) – boten kan inte starta den igen "
+           "efter shutdown. Starta om manuellt." if excluded else
+           "Hittar ingen unik VM/LXC i Proxmox med samma namn, så boten kan inte starta om "
+           "den. Gör det manuellt eller ge gästen samma namn som i PatchMon.")
     return discord.Embed(
         title=cut(f"ℹ️ {host.friendly_name} behöver startas om", 256),
-        description="Hittar ingen unik VM/LXC i Proxmox med samma namn, så boten kan inte starta om "
-                    "den. Gör det manuellt eller ge gästen samma namn som i PatchMon.",
+        description=why,
         color=discord.Color.light_grey())
 
 

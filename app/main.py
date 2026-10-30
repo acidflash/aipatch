@@ -48,7 +48,16 @@ class Bot(discord.Client):
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
 
+    def excluded(self, host: Host) -> bool:
+        names = {n.lower() for n in (host.hostname, host.hostname.split(".")[0], host.friendly_name) if n}
+        g = find_guest(host, self.guests)
+        if g:
+            names.add(g.name.lower())
+        return bool(names & self.cfg.exclude_hosts)
+
     def target_for(self, host: Host) -> Guest | None:
+        if self.excluded(host):
+            return None
         return find_guest(host, self.guests)
 
     async def channel(self) -> discord.abc.Messageable:
@@ -57,8 +66,9 @@ class Bot(discord.Client):
 
     async def poll_loop(self):
         await self.wait_until_ready()
-        log.info("Startad. DRY_RUN=%s, AI=%s, PDM=%s", self.cfg.dry_run,
-                 self.cfg.ollama_model if self.cfg.ollama_url else "av", self.cfg.pdm_url)
+        log.info("Startad. DRY_RUN=%s, AI=%s, PDM=%s, undantagna=%s", self.cfg.dry_run,
+                 self.cfg.ollama_model if self.cfg.ollama_url else "av", self.cfg.pdm_url,
+                 ",".join(sorted(self.cfg.exclude_hosts)) or "-")
         while not self.is_closed():
             try:
                 await self.poll_once()
@@ -90,7 +100,7 @@ class Bot(discord.Client):
         elif action == NOTIFY_UNMANAGED:
             if self.remote_errors:
                 return  # gästen kan finnas på en remote som inte svarar just nu
-            msg = await (await self.channel()).send(embed=unmanaged_embed(h))
+            msg = await (await self.channel()).send(embed=unmanaged_embed(h, self.excluded(h)))
             self.store.upsert(h.id, h.friendly_name, "unmanaged", msg.id)
             self.store.log(h.id, h.friendly_name, "unmanaged")
         elif action == RESOLVE:
