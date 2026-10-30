@@ -16,7 +16,9 @@ log = logging.getLogger(__name__)
 
 
 class ProxmoxError(Exception):
-    pass
+    def __init__(self, msg: str, status: int | None = None):
+        super().__init__(msg)
+        self.status = status
 
 
 @dataclass(frozen=True)
@@ -103,7 +105,7 @@ class PDM:
     async def _req(self, method: str, path: str, **kw):
         r = await self._c.request(method, path, **kw)
         if r.status_code >= 400:
-            raise ProxmoxError(f"PDM {method} {path}: HTTP {r.status_code} {r.text[:200]}")
+            raise ProxmoxError(f"PDM {method} {path}: HTTP {r.status_code} {r.text[:200]}", r.status_code)
         return r.json().get("data")
 
     async def guests(self) -> tuple[list[Guest], list[str]]:
@@ -160,7 +162,15 @@ async def reboot(pdm: PDM, g: Guest, host_ip: str, timeout_min: float, dry_run: 
     deadline = time.monotonic() + timeout_min * 60
     try:
         await pdm.action(g, "shutdown")
-    except (ProxmoxError, httpx.HTTPError) as e:
+    except ProxmoxError as e:
+        if e.status and 400 <= e.status < 500:
+            # nekat (t.ex. behörighet) – gästen rördes inte
+            if "Permission check failed" in str(e):
+                raise ProxmoxError(f"Proxmox nekade shutdown av {g.label} – PDM:s token på remote "
+                                   f"'{g.remote}' saknar VM.PowerMgmt. Gästen är orörd.") from None
+            raise ProxmoxError(f"Shutdown av {g.label} nekades: {e}. Gästen är orörd.") from None
+        log.warning("shutdown-anrop för %s gav fel: %s", g.label, e)  # 5xx: kan ha accepterats
+    except httpx.HTTPError as e:
         # kan ha accepterats trots fel i svaret – vänta och se
         log.warning("shutdown-anrop för %s gav fel: %s", g.label, e)
     try:

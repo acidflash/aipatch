@@ -157,3 +157,18 @@ async def test_slow_shutdown_still_started():
     f.handler = slow
     out = await reboot(f.client(), G, "", 0, False, 0)   # timeout 0 -> uppföljningen tar över
     assert "Omstartad" in out
+
+
+async def test_shutdown_permission_denied_fails_fast():
+    f = FakePDM()
+    orig = f.handler
+
+    def deny(req):
+        if req.url.path.endswith("/shutdown"):
+            f.calls.append((req.method, req.url.path))
+            return httpx.Response(400, text="api error (status = 403: Permission check failed (/vms/122, VM.PowerMgmt)")
+        return orig(req)
+    f.handler = deny
+    with pytest.raises(ProxmoxError, match="VM.PowerMgmt"):
+        await reboot(f.client(), G, "", 10, False, 0)   # skulle annars vänta 10+5 min
+    assert not any(p.endswith("/start") for _, p in f.calls)
