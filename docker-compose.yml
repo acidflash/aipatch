@@ -6,5 +6,4 @@ services:
     volumes:
       - ./data:/data
       - ./secrets:/secrets:ro
-      - ./hosts.yml:/config/hosts.yml:ro
     restart: unless-stopped

@@ -55,21 +55,17 @@ def test_store_transition_is_atomic(tmp_path):
     assert s.get("h1").message_id == 1
 
 
-def test_resolve_target_hostname_only_unique_and_pinned():
-    from app.config import SSHTarget
+
+def test_resolve_target_from_patchmon():
     from app.logic import resolve_target
     from app.patchmon import Host
 
-    def H(i, hn, fn=""):
-        return Host(i, hn, fn or hn, "", True, 0, 0, "")
-    t = {"web01": SSHTarget("10.0.0.1", 22, "a"), "db01": SSHTarget("10.0.0.2", 22, "a", "id-db")}
-    a, evil = H("1", "web01"), H("2", "x", "web01")
-    assert resolve_target(a, [a, evil], t) is not None
-    assert resolve_target(evil, [a, evil], t) is None          # friendly_name matchar inte
-    dup = H("3", "web01")
-    assert resolve_target(a, [a, dup], t) is None               # dubblett-hostname
-    assert resolve_target(H("id-db", "db01"), [], t) is not None
-    assert resolve_target(H("other", "db01"), [], t) is None    # fel patchmon_id
+    def H(ip, hn):
+        return Host("1", hn, hn, ip, True, 0, 0, "")
+    t = resolve_target(H("10.0.0.1", "web01"), "aipatch", 2222)
+    assert (t.host, t.port, t.user) == ("10.0.0.1", 2222, "aipatch")
+    assert resolve_target(H("", "web01"), "u", 22).host == "web01"
+    assert resolve_target(H("", ""), "u", 22) is None
 
 
 def test_strict_bools():

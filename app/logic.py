@@ -1,4 +1,5 @@
 """Ren beslutslogik (testbar utan Discord/PatchMon)."""
+from .config import SSHTarget
 from .store import HostState
 
 ASK = "ask"
@@ -21,15 +22,11 @@ def decide(needs_reboot: bool, st: HostState | None, managed: bool, now: float) 
     return None
 
 
-def resolve_target(host, all_hosts, targets: dict):
-    """SSH-mål för en host. Matchar bara på hostname (inte friendly_name), kräver unikt
-    hostname i PatchMon och – om satt – att patchmon_id i hosts.yml stämmer."""
-    name = (host.hostname or "").lower()
-    t = targets.get(name)
-    if not t:
+
+def resolve_target(host, ssh_user: str, ssh_port: int):
+    """Alla PatchMon-hosts är tillåtna. SSH mot ip, annars hostname.
+    Fel burk skyddas av strikt known_hosts-kontroll i reboot.py."""
+    addr = host.ip or host.hostname
+    if not addr:
         return None
-    if t.patchmon_id:
-        return t if t.patchmon_id == host.id else None
-    if sum(1 for h in all_hosts if (h.hostname or "").lower() == name) != 1:
-        return None
-    return t
+    return SSHTarget(addr, ssh_port, ssh_user)

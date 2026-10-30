@@ -2,7 +2,10 @@
 
 Discord-bot som läser PatchMon, frågar om omstart (Approve/Decline) när en burk har `needs_reboot`,
 startar om via SSH vid Approve och påminner igen efter `REMIND_HOURS` vid Decline.
-Claude skriver en kort motivering/riskbedömning i frågan.
+En lokal LLM via Ollama skriver en kort motivering/riskbedömning i frågan.
+Alla hosts i PatchMon kan startas om (efter Approve) – ingen egen hostlista. SSH går mot hostens IP
+från PatchMon (annars hostname) och skyddas av strikt `known_hosts` samt kontroll att burkens
+`/etc/machine-id` matchar PatchMons `machine_id` innan omstart.
 
 ## Flöde
 | State | Betyder |
@@ -11,7 +14,7 @@ Claude skriver en kort motivering/riskbedömning i frågan.
 | `declined` | Nekad – ny fråga när påminnelsetiden passerat |
 | `rebooting` | Omstart pågår (väntar på nytt `boot_id`) |
 | `rebooted` | Klar – om PatchMon fortfarande flaggar efter `POST_REBOOT_GRACE_HOURS` frågar den igen |
-| `unmanaged` | Saknas i `hosts.yml` – bara info, ingen knapp |
+| `unmanaged` | PatchMon har ingen IP/hostname – bara info, ingen knapp |
 | `resolved` | PatchMon flaggar inte längre |
 
 Historik finns i tabellen `events` i `data/aipatch.db`.
@@ -42,16 +45,21 @@ sudo chown aipatch: /home/aipatch/.ssh/authorized_keys && sudo chmod 600 /home/a
 echo 'aipatch ALL=(root) NOPASSWD: /usr/bin/systemctl reboot' | sudo tee /etc/sudoers.d/aipatch
 sudo chmod 440 /etc/sudoers.d/aipatch && sudo visudo -c
 ```
-Host keys (boten vägrar okända hosts):
+Host keys – boten vägrar burkar som saknas i `secrets/known_hosts`. Hämta för alla PatchMon-hosts
+(kör igen när nya hosts dykt upp i PatchMon; befintliga rader rörs inte):
 ```bash
-ssh-keyscan -p 22 10.0.0.11 >> secrets/known_hosts
+docker compose run --rm -v ./secrets:/out -e KNOWN_HOSTS_OUT=/out/known_hosts aipatch python -m app.keyscan
 ```
 Containern kör som uid 1000 – nyckeln måste vara läsbar för den: `chmod 600 secrets/id_ed25519 && sudo chown 1000 secrets/*`.
 
-### 4. Starta
+### 4. Ollama
+På Ollama-servern (t.ex. Mac mini): `ollama pull gemma3:12b` och se till att den lyssnar på nätet –
+macOS-appen: `launchctl setenv OLLAMA_HOST 0.0.0.0` och starta om Ollama. Testa från den här burken:
+`curl http://<mac-ip>:11434/api/tags`. Sätt `OLLAMA_URL` och `OLLAMA_MODEL` i `.env`.
+
+### 5. Starta
 ```bash
 cp .env.example .env            # fyll i
-cp hosts.example.yml hosts.yml  # allowlist
 docker compose up -d --build
 docker compose logs -f
 ```

@@ -31,8 +31,8 @@ def status_embed(old: discord.Embed | None, text: str, color: discord.Color) -> 
 def unmanaged_embed(host: Host) -> discord.Embed:
     return discord.Embed(
         title=cut(f"ℹ️ {host.friendly_name} behöver startas om", 256),
-        description="Hosten finns inte i hosts.yml, så boten kan inte starta om den. Gör det manuellt "
-                    "eller lägg till den i allowlistan.",
+        description="PatchMon har ingen IP eller hostname för den, så boten kan inte starta om den. "
+                    "Gör det manuellt.",
         color=discord.Color.light_grey())
 
 

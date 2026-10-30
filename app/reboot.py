@@ -20,16 +20,32 @@ async def _connect(t: SSHTarget, key: str, known_hosts: str):
     ), timeout=15)
 
 
-async def _boot_id(t: SSHTarget, key: str, known_hosts: str) -> str:
+async def _ids(t: SSHTarget, key: str, known_hosts: str) -> tuple[str, str]:
+    """(boot_id, machine_id)"""
     async with await _connect(t, key, known_hosts) as c:
-        r = await c.run("cat /proc/sys/kernel/random/boot_id", check=True, timeout=15)
-        return str(r.stdout).strip()
+        r = await c.run("cat /proc/sys/kernel/random/boot_id /etc/machine-id", check=True, timeout=15)
+        lines = str(r.stdout).split()
+        return lines[0].strip(), (lines[1].strip() if len(lines) > 1 else "")
+
+
+async def _boot_id(t: SSHTarget, key: str, known_hosts: str) -> str:
+    return (await _ids(t, key, known_hosts))[0]
+
+
+def norm_mid(s: str) -> str:
+    return s.strip().lower().replace("-", "")
 
 
 async def reboot(t: SSHTarget, key: str, known_hosts: str, timeout_min: float,
-                 dry_run: bool) -> str:
-    """Startar om och väntar tills burken är uppe med nytt boot_id."""
-    before = await _boot_id(t, key, known_hosts)
+                 dry_run: bool, expected_machine_id: str) -> str:
+    """Verifierar att det är rätt burk (machine-id från PatchMon), startar om och
+    väntar tills den är uppe med nytt boot_id."""
+    if not expected_machine_id:
+        raise RebootError("PatchMon saknar machine_id för hosten – vägrar starta om")
+    before, mid = await _ids(t, key, known_hosts)
+    if norm_mid(mid) != norm_mid(expected_machine_id):
+        raise RebootError(f"Fel burk på {t.host}: machine-id {mid[:8]}… ≠ PatchMon "
+                          f"{expected_machine_id[:8]}…")
     if dry_run:
         return f"DRY_RUN: skulle köra `{REBOOT_CMD}` på {t.user}@{t.host} (boot_id {before[:8]})"
 

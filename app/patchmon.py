@@ -40,6 +40,12 @@ class PatchMon:
         r.raise_for_status()
         return parse_hosts(r.json())
 
+    async def info(self, host_id: str) -> dict:
+        """machine_id, hostname, agent_version ..."""
+        r = await self._c.get(f"/hosts/{host_id}/info")
+        r.raise_for_status()
+        return r.json()
+
     async def system(self, host_id: str) -> dict:
         """kernel_version, installed_kernel_version, reboot_reason, system_uptime ..."""
         r = await self._c.get(f"/hosts/{host_id}/system")

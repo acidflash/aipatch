@@ -1,6 +1,6 @@
 import logging
 
-import anthropic
+import httpx
 
 from .patchmon import Host
 
@@ -19,9 +19,11 @@ def fallback(host: Host, system: dict) -> str:
 
 
 class Summarizer:
-    def __init__(self, api_key: str, model: str):
+    """AI-sammanfattning via Ollama (/api/chat). Tom OLLAMA_URL = ingen AI."""
+
+    def __init__(self, url: str, model: str, timeout: float = 120):
         self.model = model
-        self.client = anthropic.AsyncAnthropic(api_key=api_key) if api_key else None
+        self.client = httpx.AsyncClient(base_url=url.rstrip("/"), timeout=timeout) if url else None
 
     async def summarize(self, host: Host, system: dict) -> str:
         if not self.client:
@@ -33,17 +35,19 @@ class Summarizer:
                 "reboot_reason", "kernel_version", "installed_kernel_version", "system_uptime")},
         }
         try:
-            resp = await self.client.messages.create(
-                model=self.model,
-                max_tokens=1024,
-                system=SYSTEM,
-                output_config={"effort": "low"},
-                messages=[{"role": "user", "content": f"Serverdata: {data}"}],
-            )
-            if resp.stop_reason == "refusal":
-                return fallback(host, system)
-            text = "".join(b.text for b in resp.content if b.type == "text").strip()
-            return text or fallback(host, system)
-        except anthropic.APIError as e:
-            log.warning("AI-sammanfattning misslyckades: %s", e)
+            r = await self.client.post("/api/chat", json={
+                "model": self.model,
+                "stream": False,
+                "options": {"temperature": 0.3, "num_predict": 300},
+                "messages": [
+                    {"role": "system", "content": SYSTEM},
+                    {"role": "user", "content": f"Serverdata: {data}"},
+                ],
+            })
+            r.raise_for_status()
+            msg = r.json().get("message")
+            text = msg.get("content") if isinstance(msg, dict) else None
+            return text.strip() if isinstance(text, str) and text.strip() else fallback(host, system)
+        except (httpx.HTTPError, ValueError, AttributeError) as e:
+            log.warning("AI-sammanfattning (Ollama) misslyckades: %s", e)
             return fallback(host, system)

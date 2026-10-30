@@ -23,7 +23,7 @@ class Bot(discord.Client):
         self.cfg = cfg
         self.store = Store(cfg.db_path)
         self.pm = PatchMon(cfg.patchmon_url, cfg.patchmon_key, cfg.patchmon_secret)
-        self.ai = Summarizer(cfg.anthropic_key, cfg.ai_model)
+        self.ai = Summarizer(cfg.ollama_url, cfg.ollama_model)
         self.hosts: dict[str, Host] = {}
         self._tasks: set[asyncio.Task] = set()
 
@@ -42,7 +42,7 @@ class Bot(discord.Client):
         t.add_done_callback(self._tasks.discard)
 
     def target_for(self, host: Host):
-        return resolve_target(host, self.hosts.values(), self.cfg.targets)
+        return resolve_target(host, self.cfg.ssh_user, self.cfg.ssh_port)
 
     async def channel(self) -> discord.abc.Messageable:
         return self.get_channel(self.cfg.discord_channel_id) or await self.fetch_channel(
@@ -50,7 +50,8 @@ class Bot(discord.Client):
 
     async def poll_loop(self):
         await self.wait_until_ready()
-        log.info("Startad. DRY_RUN=%s, %d hosts i allowlist", self.cfg.dry_run, len(self.cfg.targets))
+        log.info("Startad. DRY_RUN=%s, AI=%s", self.cfg.dry_run,
+                 self.cfg.ollama_model if self.cfg.ollama_url else "av")
         while not self.is_closed():
             try:
                 await self.poll_once()
@@ -149,7 +150,7 @@ class Bot(discord.Client):
         host = self.hosts.get(host_id)
         target = self.target_for(host) if host else None
         if not target:
-            await it.response.send_message("Hosten finns inte i allowlistan.", ephemeral=True)
+            await it.response.send_message("Hosten saknas i PatchMon eller har ingen adress.", ephemeral=True)
             return
         if not self.store.transition(host_id, "pending", "rebooting"):
             await it.response.send_message("Redan hanterad.", ephemeral=True)
@@ -167,8 +168,9 @@ class Bot(discord.Client):
 
     async def do_reboot(self, host_id, name, message_id, target, who):
         try:
+            machine_id = str((await self.pm.info(host_id)).get("machine_id") or "")
             result = await reboot(target, self.cfg.ssh_key_path, self.cfg.known_hosts_path,
-                                  self.cfg.reboot_timeout_min, self.cfg.dry_run)
+                                  self.cfg.reboot_timeout_min, self.cfg.dry_run, machine_id)
         except Exception as e:
             log.error("Omstart av %s misslyckades: %s", name, e)
             self.store.log(host_id, name, "reboot_failed", who, str(e))

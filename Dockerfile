@@ -7,6 +7,7 @@ RUN pip install --no-cache-dir -r requirements.txt \
  && if [ "$DEV" = "true" ]; then pip install --no-cache-dir -r requirements-dev.txt; fi
 COPY app ./app
 COPY tests ./tests
+COPY pytest.ini ./
 RUN useradd -u 1000 -m bot && mkdir -p /data && chown bot /data
 USER bot
 CMD ["python", "-m", "app.main"]
