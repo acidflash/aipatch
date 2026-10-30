@@ -1,9 +1,12 @@
+import logging
 import re
 from datetime import datetime
 
 import discord
 
 from .patchmon import Host
+
+log = logging.getLogger(__name__)
 
 
 def cut(s: str, n: int) -> str:
@@ -55,7 +58,15 @@ class RebootButton(discord.ui.DynamicItem[discord.ui.Button],
         return cls(match["action"], match["host_id"])
 
     async def callback(self, interaction: discord.Interaction):
-        await interaction.client.on_reboot_button(interaction, self.action, self.host_id)
+        try:
+            await interaction.client.on_reboot_button(interaction, self.action, self.host_id)
+        except Exception as e:
+            log.exception("Knapp %s för %s misslyckades", self.action, self.host_id)
+            msg = f"⚠️ Något gick fel: {type(e).__name__}: {e}"[:1900]
+            if interaction.response.is_done():
+                await interaction.followup.send(msg, ephemeral=True)
+            else:
+                await interaction.response.send_message(msg, ephemeral=True)
 
 
 def ask_view(host_id: str) -> discord.ui.View:

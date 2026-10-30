@@ -44,7 +44,7 @@ Styrs i `.env`:
 | `KNOWN_HOSTS` | `known_hosts` | Fil i `./secrets/` |
 
 Saknas nyckel eller known_hosts varnar boten vid start. Exempel med befintlig nyckel:
-`cp ~/.ssh/id_ed25519 secrets/ && sudo chown 1000 secrets/id_ed25519 && chmod 600 secrets/id_ed25519`.
+`cp ~/.ssh/id_ed25519 secrets/ && chmod 600 secrets/id_ed25519`.
 
 Ny nyckel:
 ```bash
@@ -64,7 +64,7 @@ Host keys – boten vägrar burkar som saknas i `secrets/known_hosts`. Hämta f�
 ```bash
 docker compose run --rm -v ./secrets:/out -e KNOWN_HOSTS_OUT=/out/known_hosts aipatch python -m app.keyscan
 ```
-Containern kör som uid 1000 – nyckeln måste vara läsbar för den: `chmod 600 secrets/id_ed25519 && sudo chown 1000 secrets/*`.
+Containern kör som `PUID`/`PGID` från `.env` – nyckeln ska ägas av den användaren: `chmod 600 secrets/id_ed25519`.
 
 ### 4. Ollama
 På Ollama-servern (t.ex. Mac mini): `ollama pull gemma4:12b-it-qat` och se till att den lyssnar på nätet –
@@ -74,7 +74,8 @@ macOS-appen: `launchctl setenv OLLAMA_HOST 0.0.0.0` och starta om Ollama. Testa 
 ### 5. Starta
 ```bash
 cp .env.example .env            # fyll i
-mkdir -p data secrets && sudo chown -R 1000:1000 data secrets   # containern kör som uid 1000
+mkdir -p data secrets
+echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env   # containern kör som du
 docker compose up -d --build
 docker compose logs -f
 ```
