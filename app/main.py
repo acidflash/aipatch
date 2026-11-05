@@ -1,14 +1,18 @@
 import asyncio
 import logging
 import time
+from datetime import datetime
 
 import discord
+import httpx
 
 from . import config as cfgmod
 from .ai import Summarizer
-from .discord_ui import (RebootButton, ask_embed, ask_view, status_embed, ts,
+from .discord_ui import (RebootButton, ask_embed, ask_view, patch_embed, status_embed, ts,
                          unmanaged_embed)
 from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
+from .patching import (TERMINAL, PatchAuthError, PatchClient, PatchConflict, PatchRefused,
+                       should_patch)
 from .patchmon import Host, PatchMon
 from .proxmox import PDM, Guest, find_guest, reboot
 from .store import Store
@@ -29,6 +33,8 @@ class Bot(discord.Client):
         self.pm = PatchMon(cfg.patchmon_url, cfg.patchmon_key, cfg.patchmon_secret)
         self.ai = Summarizer(cfg.ollama_url, cfg.ollama_model)
         self.pdm = PDM(cfg.pdm_url, cfg.pdm_token_id, cfg.pdm_token_secret, cfg.pdm_verify)
+        self.patcher = (PatchClient(cfg.patchmon_url, cfg.patchmon_username, cfg.patchmon_password)
+                        if cfg.auto_patch else None)
         self.guests: list[Guest] = []
         self.remote_errors: list[str] = []
         self.hosts: dict[str, Host] = {}
@@ -66,9 +72,9 @@ class Bot(discord.Client):
 
     async def poll_loop(self):
         await self.wait_until_ready()
-        log.info("Startad. DRY_RUN=%s, AI=%s, PDM=%s, undantagna=%s", self.cfg.dry_run,
+        log.info("Startad. DRY_RUN=%s, AI=%s, PDM=%s, undantagna=%s, AUTO_PATCH=%s", self.cfg.dry_run,
                  self.cfg.ollama_model if self.cfg.ollama_url else "av", self.cfg.pdm_url,
-                 ",".join(sorted(self.cfg.exclude_hosts)) or "-")
+                 ",".join(sorted(self.cfg.exclude_hosts)) or "-", self.cfg.auto_patch)
         while not self.is_closed():
             try:
                 await self.poll_once()
@@ -91,6 +97,100 @@ class Bot(discord.Client):
                 await self.handle_host(h, now)
             except Exception:
                 log.exception("Hantering av %s misslyckades", h.friendly_name)
+        if self.patcher:
+            await self.patch_round(hosts, now)
+
+    # --- automatisk patchning via PatchMon ---
+    def patch_excluded(self, h: Host) -> bool:
+        names = {n.lower() for n in (h.hostname, h.hostname.split(".")[0], h.friendly_name) if n}
+        return bool(names & self.cfg.auto_patch_exclude)
+
+    async def patch_round(self, hosts: list[Host], now: float):
+        try:
+            await self.check_patch_runs()
+        except PatchAuthError as e:
+            log.error("Auto-patch: %s", e)
+            return
+        except Exception:
+            log.exception("Kunde inte läsa status för patch-körningar")
+        for h in hosts:
+            st = self.store.get(h.id)
+            if st and st.state == "rebooting":
+                continue  # patcha inte mitt i en omstart
+            if not should_patch(h, self.store.get_patch(h.id), now, self.cfg.auto_patch_cooldown_hours,
+                                self.patch_excluded(h)):
+                continue
+            try:
+                await self.start_patch(h)
+            except PatchAuthError as e:
+                log.error("Auto-patch: %s", e)
+                return  # samma fel för alla hosts
+            except PatchConflict:
+                log.info("%s har redan en aktiv patch-körning i PatchMon", h.friendly_name)
+            except PatchRefused as e:
+                # försök inte igen förrän efter cooldown – annars samma fel varje poll
+                log.warning("PatchMon vägrar patcha %s: %s", h.friendly_name, e)
+                self.store.set_patch(h.id, h.friendly_name, None, "refused")
+                self.store.log(h.id, h.friendly_name, "patch_refused", detail=str(e))
+                try:
+                    msg = await (await self.channel()).send(embed=status_embed(
+                        patch_embed(h, ""), f"⚠️ PatchMon vägrar: {e}. Försöker igen om "
+                        f"{self.cfg.auto_patch_cooldown_hours:g} h.", discord.Color.red()))
+                    self.store.set_patch(h.id, h.friendly_name, None, "refused", msg.id)
+                except discord.HTTPException as de:
+                    log.warning("Kunde inte posta i Discord: %s", de)
+            except Exception:
+                log.exception("Kunde inte starta patchning av %s", h.friendly_name)
+
+    async def start_patch(self, h: Host):
+        if self.cfg.dry_run:
+            log.info("[DRY_RUN] Skulle patcha %s (%d uppdateringar)", h.friendly_name, h.updates_count)
+            msg = await (await self.channel()).send(embed=patch_embed(h, "", dry_run=True))
+            # cooldown så dry-run inte spammar varje poll
+            self.store.set_patch(h.id, h.friendly_name, None, "completed", msg.id)
+            return
+        d = await self.patcher.trigger(h.id, self.cfg.auto_patch_immediate)
+        run_id = d["patch_run_id"]
+        self.store.set_patch(h.id, h.friendly_name, run_id, "queued")
+        self.store.log(h.id, h.friendly_name, "patch_triggered", detail=run_id)
+        run_at = d.get("run_at") or ""
+        try:
+            run_at = ts(datetime.fromisoformat(run_at.replace("Z", "+00:00")).timestamp())
+        except ValueError:
+            pass
+        log.info("Startade patchning av %s (run %s, körs %s)", h.friendly_name, run_id, d.get("run_at"))
+        msg = await (await self.channel()).send(embed=patch_embed(h, run_at))
+        self.store.set_patch(h.id, h.friendly_name, run_id, "queued", msg.id)
+
+    async def check_patch_runs(self):
+        for ps in self.store.active_patches():
+            if not ps.run_id:
+                continue
+            try:
+                run = await self.patcher.run(ps.run_id)
+            except PatchAuthError:
+                raise
+            except Exception as e:
+                if isinstance(e, httpx.HTTPStatusError) and e.response.status_code == 404:
+                    run = {"status": "cancelled", "error_message": "körningen finns inte längre i PatchMon"}
+                else:
+                    log.warning("Kunde inte läsa patch-körning %s för %s: %s", ps.run_id, ps.name, e)
+                    continue
+            status = run.get("status") or ps.status
+            if status == ps.status:
+                continue
+            self.store.set_patch_status(ps.host_id, status)
+            if status not in TERMINAL:
+                continue
+            self.store.log(ps.host_id, ps.name, f"patch_{status}", detail=run.get("error_message") or "")
+            if status == "completed":
+                extra = " – omstart krävs, fråga kommer" if run.get("reboot_required") else ""
+                await self.edit_message(ps.message_id, f"✅ Patchad{extra}", discord.Color.green())
+                log.info("Patchning av %s klar", ps.name)
+            else:
+                err = run.get("error_message") or status
+                await self.edit_message(ps.message_id, f"⚠️ Patchning {status}: {err}", discord.Color.red())
+                log.warning("Patchning av %s: %s %s", ps.name, status, err)
 
     async def handle_host(self, h: Host, now: float):
         st = self.store.get(h.id)

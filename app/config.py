@@ -33,6 +33,12 @@ class Config:
     reboot_timeout_min: float
     dry_run: bool
     db_path: str
+    auto_patch: bool = False
+    patchmon_username: str = ""
+    patchmon_password: str = ""
+    auto_patch_immediate: bool = False
+    auto_patch_cooldown_hours: float = 24
+    auto_patch_exclude: frozenset[str] = frozenset()
 
 
 
@@ -50,6 +56,9 @@ def exclude_set(raw: str, pdm_url: str, pdm_hostname: str) -> frozenset[str]:
 
 def load() -> Config:
     e = os.environ
+    auto_patch = _bool(e.get("AUTO_PATCH"), False)
+    if auto_patch and not (e.get("PATCHMON_USERNAME") and e.get("PATCHMON_PASSWORD")):
+        raise ValueError("AUTO_PATCH=true kräver PATCHMON_USERNAME och PATCHMON_PASSWORD")
     return Config(
         patchmon_url=e["PATCHMON_URL"].rstrip("/"),
         patchmon_key=e["PATCHMON_TOKEN_KEY"],
@@ -70,4 +79,11 @@ def load() -> Config:
         reboot_timeout_min=float(e.get("REBOOT_TIMEOUT_MIN", 10)),
         dry_run=_bool(e.get("DRY_RUN"), True),
         db_path=e.get("DB_PATH", "/data/aipatch.db"),
+        auto_patch=auto_patch,
+        patchmon_username=e.get("PATCHMON_USERNAME", ""),
+        patchmon_password=e.get("PATCHMON_PASSWORD", ""),
+        auto_patch_immediate=_bool(e.get("AUTO_PATCH_IMMEDIATE"), False),
+        auto_patch_cooldown_hours=float(e.get("AUTO_PATCH_COOLDOWN_HOURS", 24)),
+        auto_patch_exclude=frozenset(n.strip().lower() for n in e.get("AUTO_PATCH_EXCLUDE", "").split(",")
+                                     if n.strip()),
     )

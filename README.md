@@ -5,6 +5,11 @@ startar om via Proxmox Datacenter Manager (PDM) vid Approve och påminner igen e
 En lokal LLM via Ollama skriver en kort motivering/riskbedömning i frågan.
 Ingen SSH behövs – boten pratar bara med PatchMon, PDM, Discord och Ollama.
 
+**Automatisk patchning (valfritt, `AUTO_PATCH=true`):** hosts med väntande uppdateringar patchas
+via PatchMons egen patch-funktion (*Patch All*). Boten startar körningen, PatchMons patch-policy
+bestämmer när den körs, och Discord får ett meddelande som uppdateras när den är klar eller felar.
+Behöver hosten startas om efteråt tar det vanliga Approve/Decline-flödet över.
+
 **Koppling host → gäst:** PatchMon-hostens `hostname` (även kortnamn av FQDN) eller `friendly_name`
 matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes, annars ingen knapp.
 
@@ -25,13 +30,24 @@ Med DHCP går IP:n inte att se via PDM – då gäller bara namnmatchningen.
 | `unmanaged` | Ingen unik VM/LXC i PDM med samma namn – bara info, ingen knapp |
 | `resolved` | PatchMon flaggar inte längre |
 
-Historik finns i tabellen `events` i `data/aipatch.db`.
+Patchkörningar spåras i tabellen `patch_state`. Historik finns i tabellen `events` i `data/aipatch.db`.
 
 ## Setup
 
 ### 1. PatchMon-token
 PatchMon → **Settings → Integrations → Auto-Enrollment & API** → ny token med scope `host:get`.
 Spara key + secret (secret visas bara en gång) i `.env`.
+
+### 1b. Auto-patch (valfritt)
+Patch-API:t i PatchMon kräver inloggad användare – integrations-token räcker inte.
+1. PatchMon → **Settings → Users** → ny användare, t.ex. `aipatch`, **utan 2FA**, med en roll som har
+   *View Hosts* + *Manage Patching*.
+2. PatchMon → **Patching → Policies**: välj när körningar ska ske (Immediate / Delayed / Fixed time,
+   t.ex. 03:00) och tilldela hosts/grupper. Utan policy körs det direkt.
+3. Sätt `AUTO_PATCH=true`, `PATCHMON_USERNAME`, `PATCHMON_PASSWORD` i `.env`. `AUTO_PATCH_EXCLUDE`
+   för hosts som aldrig ska patchas automatiskt.
+
+Med `DRY_RUN=true` postas bara "skulle patcha" i Discord.
 
 ### 2. Discord-bot
 1. https://discord.com/developers/applications → **New Application** → **Bot** → **Reset Token** → `DISCORD_TOKEN`.

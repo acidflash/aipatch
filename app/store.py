@@ -12,6 +12,8 @@ import sqlite3
 import time
 from dataclasses import dataclass
 
+from .patching import TERMINAL, PatchState
+
 
 @dataclass
 class HostState:
@@ -33,6 +35,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(
                 id INTEGER PRIMARY KEY, ts REAL, host_id TEXT, name TEXT,
                 action TEXT, actor TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS patch_state(
+                host_id TEXT PRIMARY KEY, name TEXT, run_id TEXT, status TEXT NOT NULL,
+                message_id INTEGER, triggered_at REAL);
         """)
 
     def get(self, host_id: str) -> HostState | None:
@@ -69,3 +74,29 @@ class Store:
     def log(self, host_id: str, name: str, action: str, actor: str = "", detail: str = ""):
         self.db.execute("INSERT INTO events(ts,host_id,name,action,actor,detail) VALUES(?,?,?,?,?,?)",
                         (time.time(), host_id, name, action, actor, detail))
+
+    # --- automatisk patchning ---
+    @staticmethod
+    def _ps(r) -> PatchState:
+        return PatchState(r["host_id"], r["name"], r["run_id"], r["status"], r["message_id"], r["triggered_at"])
+
+    def get_patch(self, host_id: str) -> PatchState | None:
+        r = self.db.execute("SELECT * FROM patch_state WHERE host_id=?", (host_id,)).fetchone()
+        return self._ps(r) if r else None
+
+    def active_patches(self) -> list[PatchState]:
+        q = "SELECT * FROM patch_state WHERE status NOT IN (%s)" % ",".join("?" * len(TERMINAL))
+        return [self._ps(r) for r in self.db.execute(q, tuple(TERMINAL)).fetchall()]
+
+    def set_patch(self, host_id: str, name: str, run_id: str | None, status: str,
+                  message_id: int | None = None, triggered_at: float | None = None):
+        self.db.execute("""
+            INSERT INTO patch_state(host_id,name,run_id,status,message_id,triggered_at)
+            VALUES(?,?,?,?,?,?)
+            ON CONFLICT(host_id) DO UPDATE SET name=excluded.name, run_id=excluded.run_id,
+              status=excluded.status, message_id=excluded.message_id,
+              triggered_at=excluded.triggered_at
+        """, (host_id, name, run_id, status, message_id, triggered_at or time.time()))
+
+    def set_patch_status(self, host_id: str, status: str):
+        self.db.execute("UPDATE patch_state SET status=? WHERE host_id=?", (status, host_id))

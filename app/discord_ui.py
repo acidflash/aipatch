@@ -26,6 +26,18 @@ def ask_embed(host: Host, summary: str, reminder: bool = False, guest=None) -> d
     return e
 
 
+def patch_embed(host: Host, run_at: str, dry_run: bool = False) -> discord.Embed:
+    title = ("🧪 [DRY_RUN] Skulle patcha " if dry_run else "🩹 Patchar ") + host.friendly_name
+    e = discord.Embed(title=cut(title, 256), color=discord.Color.blue())
+    e.add_field(name="Uppdateringar", value=f"{host.updates_count} ({host.security_updates_count} säkerhet)",
+                inline=True)
+    e.add_field(name="OS", value=cut(host.os or "?", 200), inline=True)
+    if run_at:
+        e.add_field(name="Körs (enligt PatchMon-policy)", value=run_at, inline=False)
+    e.set_footer(text=f"PatchMon-id {host.id}")
+    return e
+
+
 def status_embed(old: discord.Embed | None, text: str, color: discord.Color) -> discord.Embed:
     e = old.copy() if old else discord.Embed()
     e.color = color
