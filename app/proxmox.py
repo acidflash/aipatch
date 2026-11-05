@@ -110,7 +110,8 @@ class PDM:
 
     async def guests(self) -> tuple[list[Guest], list[str]]:
         """(gäster, remotes med fel)"""
-        data = await self._req("GET", "/resources/list")
+        # PDM väntar upp till ~60 s på remotes som inte svarar innan den svarar
+        data = await self._req("GET", "/resources/list", timeout=120)
         return parse_resources(data), remote_errors(data)
 
     def _base(self, g: Guest) -> str:
