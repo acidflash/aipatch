@@ -25,10 +25,12 @@ Skriv i bot-kanalen (svaret syns bara för dig):
 - `/status` – översikt: senaste poll, DRY_RUN/AUTO_PATCH, antal hosts/omstarter/uppdateringar,
   PDM-remotes som inte svarar, väntande frågor, nekade (med påminnelsetid), pågående omstarter och patchningar.
 - `/status host:<namn>` – detaljer för en host (autocomplete): uppdateringar, Proxmox-gäst, state och historik.
+- `/poll` – läser PatchMon och PDM direkt i stället för att vänta på nästa intervall (frågor/patchningar
+  skickas som vanligt). Nästa schemalagda poll räknas från den manuella. Krockar aldrig med en pågående poll.
 
-Kommandot registreras i servern där `DISCORD_CHANNEL_ID` ligger när boten startar. Bot-inbjudningar
-med scope `bot` ger rätt behörighet. Syns kommandot inte, bjud in boten igen med scopes
-`bot` + `applications.commands`. Kommandot fungerar bara i bot-kanalen.
+Kommandona registreras i servern där `DISCORD_CHANNEL_ID` ligger när boten startar. Bot-inbjudningar
+med scope `bot` ger rätt behörighet. Syns kommandona inte, bjud in boten igen med scopes
+`bot` + `applications.commands`. Kommandona fungerar bara i bot-kanalen.
 
 ## Flöde
 | State | Betyder |

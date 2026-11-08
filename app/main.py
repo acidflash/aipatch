@@ -42,6 +42,7 @@ class Bot(discord.Client):
         self._tasks: set[asyncio.Task] = set()
         self.last_poll: float | None = None
         self.last_poll_error = ""
+        self._poll_lock = asyncio.Lock()
         self.tree = app_commands.CommandTree(self)
         self._register_commands()
 
@@ -82,6 +83,22 @@ class Bot(discord.Client):
                  self.cfg.ollama_model if self.cfg.ollama_url else "av", self.cfg.pdm_url,
                  ",".join(sorted(self.cfg.exclude_hosts)) or "-", self.cfg.auto_patch)
         while not self.is_closed():
+            if not await self.run_poll():
+                # manuell /poll pågår: vänta tills den är klar (den sätter last_poll), annars busy-loop
+                async with self._poll_lock:
+                    pass
+            # vänta intervallet räknat från senaste poll – en manuell /poll skjuter upp nästa
+            while not self.is_closed():
+                left = (self.last_poll or 0) + self.cfg.poll_interval_min * 60 - time.time()
+                if left <= 0:
+                    break
+                await asyncio.sleep(min(left, 30))
+
+    async def run_poll(self) -> bool:
+        """Kör en poll om ingen redan pågår. False = en annan poll körde redan."""
+        if self._poll_lock.locked():
+            return False
+        async with self._poll_lock:
             try:
                 await self.poll_once()
                 self.last_poll_error = ""
@@ -89,7 +106,7 @@ class Bot(discord.Client):
                 log.exception("Poll misslyckades")
                 self.last_poll_error = f"{type(e).__name__}: {e}"
             self.last_poll = time.time()
-            await asyncio.sleep(self.cfg.poll_interval_min * 60)
+        return True
 
     async def poll_once(self):
         hosts = await self.pm.hosts()
@@ -111,6 +128,10 @@ class Bot(discord.Client):
 
     # --- slash-kommandon ---
     def _register_commands(self):
+        @self.tree.command(name="poll", description="Läs PatchMon och PDM direkt i stället för att vänta")
+        async def poll(it: discord.Interaction):
+            await self.on_poll(it)
+
         @self.tree.command(name="status", description="Visa status för aipatch, eller för en host")
         @app_commands.describe(host="Hostnamn i PatchMon (valfritt)")
         async def status(it: discord.Interaction, host: str | None = None):
@@ -139,6 +160,30 @@ class Bot(discord.Client):
             log.info("Slash-kommandon registrerade i server %s", guild.id)
         except discord.HTTPException as e:
             log.warning("Kunde inte registrera slash-kommandon: %s", e)
+
+    async def on_poll(self, it: discord.Interaction):
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /poll i <#{self.cfg.discord_channel_id}>.",
+                                           ephemeral=True)
+            return
+        if self._poll_lock.locked():
+            await it.response.send_message("En poll pågår redan – kolla /status om en stund.", ephemeral=True)
+            return
+        # en poll kan ta längre än Discords 3 s (AI-sammanfattningar), så skjut upp svaret
+        await it.response.defer(ephemeral=True, thinking=True)
+        log.info("%s startade manuell poll", it.user.display_name)
+        if not await self.run_poll():
+            await it.followup.send("En poll pågår redan – kolla /status om en stund.", ephemeral=True)
+            return
+        if self.last_poll_error:
+            msg = f"⚠️ Pollen misslyckades: {self.last_poll_error}"
+        else:
+            hosts = list(self.hosts.values())
+            msg = (f"✅ Klart: {len(hosts)} hosts, {sum(h.needs_reboot for h in hosts)} behöver omstart, "
+                   f"{len(self.guests)} gäster i PDM.")
+            if self.remote_errors:
+                msg += f" ⚠️ Svarar inte: {', '.join(self.remote_errors)}."
+        await it.followup.send(msg[:1900], ephemeral=True)
 
     def find_host(self, query: str) -> Host | None:
         q = query.strip().lower()
