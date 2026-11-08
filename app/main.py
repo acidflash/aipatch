@@ -136,7 +136,7 @@ class Bot(discord.Client):
                 return
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
-            log.info("Slash-kommandon registrerade i %s", guild.name)
+            log.info("Slash-kommandon registrerade i server %s", guild.id)
         except discord.HTTPException as e:
             log.warning("Kunde inte registrera slash-kommandon: %s", e)
 
