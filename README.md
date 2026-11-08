@@ -25,6 +25,8 @@ Skriv i bot-kanalen (svaret syns bara för dig):
 - `/status` – översikt: senaste poll, DRY_RUN/AUTO_PATCH, antal hosts/omstarter/uppdateringar,
   PDM-remotes som inte svarar, väntande frågor, nekade (med påminnelsetid), pågående omstarter och patchningar.
 - `/status host:<namn>` – detaljer för en host (autocomplete): uppdateringar, Proxmox-gäst, state och historik.
+- `/reboots` – hosts som behöver startas om: var frågan står (väntar, nekad + påminnelse, startar om,
+  ej frågad än) och vilken VM/LXC som startas om, eller om det måste göras manuellt.
 - `/poll` – läser PatchMon och PDM direkt i stället för att vänta på nästa intervall (frågor/patchningar
   skickas som vanligt). Nästa schemalagda poll räknas från den manuella. Krockar aldrig med en pågående poll.
 

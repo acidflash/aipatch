@@ -10,6 +10,7 @@ from discord import app_commands
 from . import config as cfgmod
 from .ai import Summarizer
 from .discord_ui import (RebootButton, ask_embed, ask_view, host_embed, overview_embed, patch_embed,
+                         reboots_embed,
                          status_embed, ts, unmanaged_embed)
 from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
 from .patching import (TERMINAL, PatchAuthError, PatchClient, PatchConflict, PatchRefused,
@@ -128,6 +129,10 @@ class Bot(discord.Client):
 
     # --- slash-kommandon ---
     def _register_commands(self):
+        @self.tree.command(name="reboots", description="Visa hosts som behöver startas om")
+        async def reboots(it: discord.Interaction):
+            await self.on_reboots(it)
+
         @self.tree.command(name="poll", description="Läs PatchMon och PDM direkt i stället för att vänta")
         async def poll(it: discord.Interaction):
             await self.on_poll(it)
@@ -160,6 +165,15 @@ class Bot(discord.Client):
             log.info("Slash-kommandon registrerade i server %s", guild.id)
         except discord.HTTPException as e:
             log.warning("Kunde inte registrera slash-kommandon: %s", e)
+
+    async def on_reboots(self, it: discord.Interaction):
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /reboots i <#{self.cfg.discord_channel_id}>.",
+                                           ephemeral=True)
+            return
+        rows = [(h, self.store.get(h.id), find_guest(h, self.guests), self.excluded(h))
+                for h in self.hosts.values() if h.needs_reboot]
+        await it.response.send_message(embed=reboots_embed(rows, self.last_poll), ephemeral=True)
 
     async def on_poll(self, it: discord.Interaction):
         if it.channel_id != self.cfg.discord_channel_id:

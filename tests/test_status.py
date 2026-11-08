@@ -57,3 +57,28 @@ def test_overview_stays_under_discord_limit():
     e = overview_embed(hosts=[host("a")], guests=1, remote_errors=["r" * 500], states=states, patches=patches,
                        last_poll=1.0, last_error="e" * 2000, next_poll=2.0, dry_run=True, auto_patch=True)
     assert len(e) < 6000 and len(e.fields) <= 25
+
+
+def test_reboots_embed():
+    from app.discord_ui import reboots_embed
+    from app.proxmox import Guest
+    g = Guest("pve1", 101, "qemu", "b", "n1", "running")
+    rows = [(host("b", True), HostState("b", "b", "declined", 1, 1_700_000_000), g, False),
+            (host("a", True), None, None, False),
+            (host("c", True), None, None, True)]
+    e = reboots_embed(rows, 1_700_000_000)
+    assert e.title == "🔁 Behöver omstart (3)"
+    d = e.description
+    assert d.index("**a**") < d.index("**b**") < d.index("**c**")
+    assert "Ej frågad än" in d and "manuellt" in d
+    assert "❌ Nekad – <t:1700000000:f>" in d and "VM 101" in d
+    assert "undantagen" in d
+
+
+def test_reboots_embed_empty_and_many():
+    from app.discord_ui import reboots_embed
+    assert "Ingen host" in reboots_embed([], 1.0).description
+    assert "Ingen poll" in reboots_embed([], None).description
+    many = [(host(f"h{i:03}" + "x" * 50, True), None, None, False) for i in range(200)]
+    e = reboots_embed(many, 1.0)
+    assert len(e.description) <= 4096 and "till" in e.description

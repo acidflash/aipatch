@@ -175,3 +175,33 @@ def host_embed(host: Host, state, patch, guest, excluded: bool, events: list) ->
         e.add_field(name="Historik", value=cut("\n".join(lines), 1000), inline=False)
     e.set_footer(text=f"PatchMon-id {host.id}")
     return e
+
+
+def reboots_embed(rows: list, last_poll: float | None) -> discord.Embed:
+    """rows: (Host, HostState|None, Guest|None, excluded) för hosts med needs_reboot."""
+    e = discord.Embed(title=f"🔁 Behöver omstart ({len(rows)})",
+                      color=discord.Color.orange() if rows else discord.Color.green())
+    if not rows:
+        e.description = "Ingen host behöver startas om 👍" if last_poll else "Ingen poll har körts än."
+    lines = []
+    for h, st, guest, excluded in sorted(rows, key=lambda r: r[0].friendly_name.lower()):
+        if st and st.state in STATE_LABEL:
+            state = STATE_LABEL[st.state]
+            if st.remind_at and st.state in ("declined", "rebooted"):
+                state += f" – {ts(st.remind_at)}"
+        else:
+            state = "🆕 Ej frågad än"
+        where = "undantagen" if excluded else (guest.label if guest else "ingen VM/LXC i PDM – manuellt")
+        lines.append(f"**{cut(h.friendly_name, 60)}** · {state}\n  {cut(where, 120)}")
+    if lines:
+        text = ""
+        for i, line in enumerate(lines):
+            if len(text) + len(line) > 3800:
+                text += f"\n… och {len(lines) - i} till"
+                break
+            text += line + "\n"
+        e.description = text
+    if last_poll:
+        e.set_footer(text="Enligt senaste poll")
+        e.timestamp = datetime.fromtimestamp(last_poll).astimezone()
+    return e
