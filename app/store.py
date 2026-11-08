@@ -71,6 +71,31 @@ class Store:
             (to_state, remind_at, time.time(), host_id, from_state))
         return cur.rowcount == 1
 
+    def claim_pending(self, host_id: str, name: str, prev: HostState | None) -> bool:
+        """Sätt pending (utan meddelande) bara om state är oförändrat sedan prev lästes –
+        annars har t.ex. ett Approve hunnit emellan och frågan ska inte skickas."""
+        now = time.time()
+        if prev is None:
+            cur = self.db.execute("""INSERT INTO host_state(host_id,name,state,message_id,remind_at,updated_at)
+                                     VALUES(?,?,'pending',NULL,NULL,?) ON CONFLICT(host_id) DO NOTHING""",
+                                  (host_id, name, now))
+        else:
+            cur = self.db.execute("""UPDATE host_state SET name=?, state='pending', message_id=NULL,
+                                       remind_at=NULL, updated_at=?
+                                     WHERE host_id=? AND state=? AND message_id IS ?""",
+                                  (name, now, host_id, prev.state, prev.message_id))
+        return cur.rowcount == 1
+
+    def release_pending(self, host_id: str, prev: HostState | None):
+        """Ångra claim_pending efter misslyckad sändning – bara om ingen annan ändrat state sedan."""
+        if prev is None:
+            self.db.execute("DELETE FROM host_state WHERE host_id=? AND state='pending' AND message_id IS NULL",
+                            (host_id,))
+        else:
+            self.db.execute("""UPDATE host_state SET state=?, message_id=?, remind_at=?, updated_at=?
+                               WHERE host_id=? AND state='pending' AND message_id IS NULL""",
+                            (prev.state, prev.message_id, prev.remind_at, time.time(), host_id))
+
     def set_message(self, host_id: str, message_id: int):
         self.db.execute("UPDATE host_state SET message_id=? WHERE host_id=?", (message_id, host_id))
 

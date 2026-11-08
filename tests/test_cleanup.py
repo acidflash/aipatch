@@ -172,3 +172,93 @@ def test_two_hosts_same_name_get_no_target(tmp_path):
     assert bot.guest_for(a) is None and bot.guest_for(b) is None
     bot.store.set_link("b", "pve1", 100, "jonas")  # löses med /link
     assert bot.guest_for(b).vmid == 100 and bot.guest_for(a) is None
+
+
+def _askable(bot, monkeypatch):
+    async def system(_id):
+        return {}
+
+    async def summarize(_h, _s):
+        return "ok"
+
+    bot.pm.system = system
+    bot.ai.summarize = summarize
+    monkeypatch.setattr("app.main.ask_embed", lambda *a, **k: discord.Embed())
+
+
+@pytest.mark.asyncio
+async def test_reask_overrides_decline_and_replaces_message(tmp_path, monkeypatch):
+    from app.proxmox import Guest
+    ch = FakeChannel([])
+    bot = bot_with(tmp_path, ch)
+    _askable(bot, monkeypatch)
+    bot.guests = [Guest("pve1", 100, "qemu", "web01", "n", "running")]
+    bot.store.upsert("h1", "web01", "declined", 42, 9e12)  # påminnelse långt fram
+    assert "skickad" in await bot.reask(host())
+    st = bot.store.get("h1")
+    assert st.state == "pending" and st.message_id == 101 and ch.deleted == [42]
+
+
+@pytest.mark.asyncio
+async def test_reask_refusals(tmp_path, monkeypatch):
+    from app.proxmox import Guest
+    ch = FakeChannel([])
+    bot = bot_with(tmp_path, ch)
+    _askable(bot, monkeypatch)
+    assert "/link" in await bot.reask(host())  # ingen gäst
+    assert "behöver inte" in await bot.reask(host(needs_reboot=False))
+    bot.guests = [Guest("pve1", 100, "qemu", "web01", "n", "running")]
+    bot.store.upsert("h1", "web01", "rebooting", 42)
+    assert "pågår" in await bot.reask(host())
+    assert ch.next_id == 100  # inget skickat
+
+
+def test_claim_pending_is_conditional(tmp_path):
+    from app.store import Store
+    s = Store(str(tmp_path / "db"))
+    assert s.claim_pending("h", "web", None) and not s.claim_pending("h", "web", None)
+    s.set_message("h", 7)
+    prev = s.get("h")
+    s.transition("h", "pending", "rebooting")  # Approve hann emellan
+    assert not s.claim_pending("h", "web", prev)
+    assert s.get("h").state == "rebooting"
+    s.upsert("h", "web", "declined", 7, 5.0)
+    prev = s.get("h")
+    assert s.claim_pending("h", "web", prev)
+    s.release_pending("h", prev)
+    assert (s.get("h").state, s.get("h").message_id) == ("declined", 7)
+
+
+@pytest.mark.asyncio
+async def test_ask_aborts_if_approved_during_ai(tmp_path, monkeypatch):
+    from app.proxmox import Guest
+    ch = FakeChannel([])
+    bot = bot_with(tmp_path, ch)
+    _askable(bot, monkeypatch)
+    bot.guests = [Guest("pve1", 100, "qemu", "web01", "n", "running")]
+    bot.store.upsert("h1", "web01", "pending", 42)
+
+    async def slow_summary(_h, _s):
+        bot.store.transition("h1", "pending", "rebooting")  # klick på gamla frågan under AI-väntan
+        return "ok"
+
+    bot.ai.summarize = slow_summary
+    assert "hanterades" in await bot.reask(host())
+    assert bot.store.get("h1").state == "rebooting" and ch.next_id == 100 and ch.deleted == []
+
+
+@pytest.mark.asyncio
+async def test_old_button_rejected_while_new_question_is_sent(tmp_path):
+    bot = make_bot(tmp_path)
+    bot.store.claim_pending("h1", "web01", None)  # message_id None = nya frågan skickas
+    sent = []
+
+    async def send_message(text, ephemeral):
+        sent.append(text)
+
+    it = SimpleNamespace(message=SimpleNamespace(id=42, embeds=[]),
+                         response=SimpleNamespace(send_message=send_message))
+    await bot.on_reboot_button(it, "approve", "h1")  # en äldre fråga (41/42…) under sändningen
+    bot.store.set_message("h1", 43)
+    await bot.on_reboot_button(it, "approve", "h1")  # gammal fråga efter sändningen
+    assert sent == ["Frågan är inte längre aktuell."] * 2 and bot.store.get("h1").state == "pending"

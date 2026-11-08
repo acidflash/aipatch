@@ -30,7 +30,10 @@ Skriv i bot-kanalen (svaret syns bara för dig):
   ej frågad än) och vilken VM/LXC som startas om, eller om det måste göras manuellt.
 - `/link host:<host> guest:<VM/LXC>` – koppla en host till rätt gäst när namnen inte matchar (båda med
   autocomplete). Kopplingen vinner över namnmatchning. `/unlink host:<host>` tar bort den.
-  En gäst kan bara höra till en host. Väntar en fråga när kopplingen ändras skickas en ny med rätt mål.
+  En gäst kan bara höra till en host. Väntar en fråga när kopplingen ändras ersätts den med en ny med rätt mål.
+- `/reboot host:<host>` – skicka omstartsfrågan (Approve/Decline) igen direkt, även om den är nekad och
+  påminnelsen ligger längre fram. Utan host: alla som behöver omstart, har en VM/LXC och saknar öppen fråga.
+  Startar aldrig om själv – Approve krävs. `/link` skickar frågan direkt om hosten behöver omstart.
 - `/cleanup` – raderar botens gamla meddelanden i kanalen som inte längre är aktuella (lösta hosts,
   ersatta frågor). Kvar blir öppna omstartsfrågor/statusar och senaste patch-meddelandet per host.
 - `/poll` – läser PatchMon och PDM direkt i stället för att vänta på nästa intervall (frågor/patchningar

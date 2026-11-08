@@ -52,6 +52,9 @@ class Bot(discord.Client):
         await self._sync_commands()
         # Omstart som avbröts av att boten själv startades om: vänta grace och fråga igen vid behov
         for st in self.store.all_active():
+            if st.state == "pending" and st.message_id is None:
+                # boten dog mitt i en sändning – fråga igen vid första poll
+                self.store.transition(st.host_id, "pending", "declined", 0)
             if st.state == "rebooting":
                 self.store.transition(st.host_id, "rebooting", "rebooted",
                                       time.time() + self.cfg.post_reboot_grace_hours * 3600)
@@ -157,6 +160,16 @@ class Bot(discord.Client):
 
     # --- slash-kommandon ---
     def _register_commands(self):
+        @self.tree.command(name="reboot",
+                           description="Skicka omstartsfrågan (Approve/Decline) igen nu – startar inte om själv")
+        @app_commands.describe(host="Hosten (tomt = alla som behöver omstart och saknar öppen fråga)")
+        async def reboot_cmd(it: discord.Interaction, host: str | None = None):
+            await self.on_reboot_cmd(it, host)
+
+        @reboot_cmd.autocomplete("host")
+        async def reboot_host_ac(it: discord.Interaction, current: str):
+            return self.host_choices(it, current, only=lambda h: h.needs_reboot)
+
         @self.tree.command(name="link", description="Koppla en PatchMon-host till en VM/LXC i Proxmox")
         @app_commands.describe(host="Hosten i PatchMon", guest="VM/LXC i Proxmox (via PDM)")
         async def link(it: discord.Interaction, host: str, guest: str):
@@ -232,6 +245,57 @@ class Bot(discord.Client):
         except discord.HTTPException as e:
             log.warning("Kunde inte registrera slash-kommandon: %s", e)
 
+    async def reask(self, h: Host, skip_open: bool = False) -> str:
+        """Skicka en ny omstartsfråga för h nu, oavsett påminnelsetid. Returnerar text till användaren.
+        skip_open: rör inte hosts som redan har en öppen fråga (för /reboot utan host)."""
+        if not h.needs_reboot:
+            return f"{h.friendly_name} behöver inte startas om enligt PatchMon."
+        if not self.target_for(h):
+            return (f"{h.friendly_name}: undantagen." if self.excluded(h) else
+                    f"{h.friendly_name}: ingen VM/LXC i PDM – koppla med /link.")
+        # under poll-låset så pollen inte samtidigt skickar samma fråga
+        async with self._poll_lock:
+            st = self.store.get(h.id)
+            if st and st.state == "rebooting":
+                return f"{h.friendly_name}: omstart pågår redan."
+            if skip_open and st and st.state == "pending":
+                return f"{h.friendly_name}: har redan en öppen fråga."
+            try:
+                sent = await self.ask(h, st)  # raderar/ersätter tidigare fråga
+            except Exception as e:
+                log.exception("Kunde inte skicka fråga för %s", h.friendly_name)
+                return f"⚠️ {h.friendly_name}: kunde inte skicka frågan: {e}"
+        if not sent:
+            return f"{h.friendly_name}: frågan hanterades just – ingen ny skickad."
+        return f"🔁 Fråga om omstart skickad för {h.friendly_name}."
+
+    async def on_reboot_cmd(self, it: discord.Interaction, query: str | None):
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /reboot i <#{self.cfg.discord_channel_id}>.",
+                                           ephemeral=True)
+            return
+        if query:
+            h = self.find_host(query)
+            if not h:
+                await it.response.send_message(f"Hittar ingen host som heter `{query}`.", ephemeral=True)
+                return
+            todo = [h]
+        else:
+            # alla hanterbara som saknar öppen fråga (nekade, okopplade som nu kopplats, osv.)
+            todo = [h for h in self.hosts.values() if h.needs_reboot and self.target_for(h)
+                    and not ((st := self.store.get(h.id)) and st.state in ("pending", "rebooting"))]
+            if not todo:
+                await it.response.send_message("Inga hosts att fråga om – alla har redan en öppen fråga "
+                                               "eller saknar VM/LXC (/reboots visar läget).", ephemeral=True)
+                return
+        await it.response.defer(ephemeral=True, thinking=True)
+        log.info("%s skickade om omstartsfrågor för %s", it.user.display_name,
+                 ", ".join(h.friendly_name for h in todo))
+        lines = [await self.reask(h, skip_open=query is None)
+                 for h in sorted(todo, key=lambda h: h.friendly_name.lower())]
+        out = "\n".join(lines)
+        await it.followup.send(out if len(out) <= 1900 else out[:1890] + "\n…", ephemeral=True)
+
     async def on_link(self, it: discord.Interaction, query: str, guest_ref: str):
         if it.channel_id != self.cfg.discord_channel_id:
             await it.response.send_message(f"Använd /link i <#{self.cfg.discord_channel_id}>.", ephemeral=True)
@@ -266,9 +330,15 @@ class Bot(discord.Client):
         msg = f"🔗 {h.friendly_name} → {g.label}"
         if self.excluded(h):
             msg += "\n⚠️ Hosten/gästen är undantagen (EXCLUDE_HOSTS/PDM) – startas inte om av boten."
-        elif h.needs_reboot:
-            msg += "\nFråga om omstart kommer vid nästa poll (eller kör /poll)."
-        await it.response.send_message(msg, ephemeral=True)
+            await it.response.send_message(msg, ephemeral=True)
+            return
+        if not h.needs_reboot:
+            await it.response.send_message(msg, ephemeral=True)
+            return
+        # skicka omstartsfrågan direkt (AI-sammanfattningen kan ta mer än Discords 3 s)
+        await it.response.defer(ephemeral=True, thinking=True)
+        msg += "\n" + await self.reask(h)
+        await it.followup.send(msg[:1900], ephemeral=True)
 
     async def on_unlink(self, it: discord.Interaction, query: str):
         if it.channel_id != self.cfg.discord_channel_id:
@@ -491,23 +561,28 @@ class Bot(discord.Client):
             log.warning("Kunde inte hämta system-info för %s: %s", h.friendly_name, e)
             system = {}
         summary = await self.ai.summarize(h, system)
-        # registrera före sändning så ett snabbt klick inte avvisas; återställ om sändningen faller
-        self.store.upsert(h.id, h.friendly_name, "pending", None)
+        # registrera före sändning (message_id=None tills den är skickad). Villkorat: har state ändrats
+        # under AI-väntan (t.ex. Approve på gamla frågan) skickas inget.
+        if not self.store.claim_pending(h.id, h.friendly_name, prev):
+            log.info("State för %s ändrades under förberedelsen – skickar ingen ny fråga", h.friendly_name)
+            return False
+        old_id = prev.message_id if prev else None
         try:
             msg = await (await self.channel()).send(embed=ask_embed(h, summary, reminder,
                                                                       self.target_for(h)),
                                                     view=ask_view(h.id))
+            self.store.set_message(h.id, msg.id)
         except Exception:
-            if prev:
-                self.store.upsert(prev.host_id, prev.name, prev.state, prev.message_id, prev.remind_at)
-            else:
-                self.store.db.execute("DELETE FROM host_state WHERE host_id=?", (h.id,))
+            self.store.release_pending(h.id, prev)
             raise
-        self.store.set_message(h.id, msg.id)
         self.store.log(h.id, h.friendly_name, "asked", detail="reminder" if reminder else "")
-        if prev and self.cfg.cleanup_messages:
-            await self.delete_message(prev.message_id)  # gammal fråga/status ersatt av den nya
+        if old_id:
+            if self.cfg.cleanup_messages:
+                await self.delete_message(old_id)  # gammal fråga/status ersatt av den nya
+            elif prev.state == "pending":
+                await self.edit_message(old_id, "Ersatt av en ny fråga", discord.Color.light_grey())
         log.info("Frågade om omstart av %s", h.friendly_name)
+        return True
 
     async def delete_message(self, message_id: int | None):
         if not message_id:
@@ -561,7 +636,8 @@ class Bot(discord.Client):
 
     async def on_reboot_button(self, it: discord.Interaction, action: str, host_id: str):
         st = self.store.get(host_id)
-        if not st or st.message_id not in (it.message.id, None):
+        # bara exakt den fråga som är sparad – inte äldre frågor som ligger kvar i kanalen
+        if not st or st.message_id is None or st.message_id != it.message.id:
             await it.response.send_message("Frågan är inte längre aktuell.", ephemeral=True)
             return
         who = it.user.display_name
