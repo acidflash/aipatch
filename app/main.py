@@ -5,11 +5,12 @@ from datetime import datetime
 
 import discord
 import httpx
+from discord import app_commands
 
 from . import config as cfgmod
 from .ai import Summarizer
-from .discord_ui import (RebootButton, ask_embed, ask_view, patch_embed, status_embed, ts,
-                         unmanaged_embed)
+from .discord_ui import (RebootButton, ask_embed, ask_view, host_embed, overview_embed, patch_embed,
+                         status_embed, ts, unmanaged_embed)
 from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
 from .patching import (TERMINAL, PatchAuthError, PatchClient, PatchConflict, PatchRefused,
                        should_patch)
@@ -39,9 +40,14 @@ class Bot(discord.Client):
         self.remote_errors: list[str] = []
         self.hosts: dict[str, Host] = {}
         self._tasks: set[asyncio.Task] = set()
+        self.last_poll: float | None = None
+        self.last_poll_error = ""
+        self.tree = app_commands.CommandTree(self)
+        self._register_commands()
 
     async def setup_hook(self):
         self.add_dynamic_items(RebootButton)
+        await self._sync_commands()
         # Omstart som avbröts av att boten själv startades om: vänta grace och fråga igen vid behov
         for st in self.store.all_active():
             if st.state == "rebooting":
@@ -78,8 +84,11 @@ class Bot(discord.Client):
         while not self.is_closed():
             try:
                 await self.poll_once()
-            except Exception:
+                self.last_poll_error = ""
+            except Exception as e:
                 log.exception("Poll misslyckades")
+                self.last_poll_error = f"{type(e).__name__}: {e}"
+            self.last_poll = time.time()
             await asyncio.sleep(self.cfg.poll_interval_min * 60)
 
     async def poll_once(self):
@@ -99,6 +108,68 @@ class Bot(discord.Client):
                 log.exception("Hantering av %s misslyckades", h.friendly_name)
         if self.patcher:
             await self.patch_round(hosts, now)
+
+    # --- slash-kommandon ---
+    def _register_commands(self):
+        @self.tree.command(name="status", description="Visa status för aipatch, eller för en host")
+        @app_commands.describe(host="Hostnamn i PatchMon (valfritt)")
+        async def status(it: discord.Interaction, host: str | None = None):
+            await self.on_status(it, host)
+
+        @status.autocomplete("host")
+        async def host_autocomplete(it: discord.Interaction, current: str):
+            if it.channel_id != self.cfg.discord_channel_id:
+                return []  # visa inte hostnamn utanför den privata kanalen
+            cur = current.lower()
+            hits = sorted((h for h in self.hosts.values() if cur in h.friendly_name.lower()),
+                          key=lambda h: h.friendly_name.lower())
+            # value = id så långa namn inte kapas till något som inte går att slå upp
+            return [app_commands.Choice(name=h.friendly_name[:100], value=h.id[:100]) for h in hits[:25]]
+
+    async def _sync_commands(self):
+        # guild-sync syns direkt (global sync kan dröja); guilden = den där bot-kanalen ligger
+        try:
+            ch = await self.fetch_channel(self.cfg.discord_channel_id)
+            guild = getattr(ch, "guild", None)
+            if guild is None:
+                log.warning("Bot-kanalen ligger inte i en server – /status registreras inte")
+                return
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+            log.info("Slash-kommandon registrerade i %s", guild.name)
+        except discord.HTTPException as e:
+            log.warning("Kunde inte registrera slash-kommandon: %s", e)
+
+    def find_host(self, query: str) -> Host | None:
+        q = query.strip().lower()
+        for h in self.hosts.values():
+            names = {h.friendly_name.lower(), h.hostname.lower(), h.hostname.split(".")[0].lower(), h.id}
+            if q in names:
+                return h
+        return None
+
+    async def on_status(self, it: discord.Interaction, query: str | None):
+        # bara i bot-kanalen: den är privat, andra kanaler kanske inte är det
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /status i <#{self.cfg.discord_channel_id}>.",
+                                           ephemeral=True)
+            return
+        if query:
+            h = self.find_host(query)
+            if not h:
+                await it.response.send_message(f"Hittar ingen host som heter `{query}` (senaste poll).",
+                                               ephemeral=True)
+                return
+            embed = host_embed(h, self.store.get(h.id), self.store.get_patch(h.id),
+                               find_guest(h, self.guests), self.excluded(h), self.store.events(h.id))
+        else:
+            embed = overview_embed(
+                hosts=list(self.hosts.values()), guests=len(self.guests), remote_errors=self.remote_errors,
+                states=self.store.all_active(), patches=self.store.active_patches(),
+                last_poll=self.last_poll, last_error=self.last_poll_error,
+                next_poll=self.last_poll + self.cfg.poll_interval_min * 60 if self.last_poll else None,
+                dry_run=self.cfg.dry_run, auto_patch=self.cfg.auto_patch)
+        await it.response.send_message(embed=embed, ephemeral=True)
 
     # --- automatisk patchning via PatchMon ---
     def patch_excluded(self, h: Host) -> bool:

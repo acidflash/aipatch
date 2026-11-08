@@ -100,3 +100,10 @@ class Store:
 
     def set_patch_status(self, host_id: str, status: str):
         self.db.execute("UPDATE patch_state SET status=? WHERE host_id=?", (status, host_id))
+
+    def events(self, host_id: str, limit: int = 5) -> list[sqlite3.Row]:
+        return self.db.execute("SELECT * FROM events WHERE host_id=? ORDER BY ts DESC, id DESC LIMIT ?",
+                               (host_id, limit)).fetchall()
+
+    def all_patches(self) -> list[PatchState]:
+        return [self._ps(r) for r in self.db.execute("SELECT * FROM patch_state").fetchall()]

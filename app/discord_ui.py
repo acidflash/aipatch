@@ -95,3 +95,83 @@ def ask_view(host_id: str) -> discord.ui.View:
 
 def now_str() -> str:
     return datetime.now().strftime("%Y-%m-%d %H:%M")
+
+
+STATE_LABEL = {
+    "pending": "⏳ Väntar på svar",
+    "declined": "❌ Nekad",
+    "rebooting": "🔄 Startar om",
+    "rebooted": "✅ Omstartad, väntar på PatchMon",
+    "unmanaged": "ℹ️ Kan inte startas om av boten",
+}
+
+
+def _names(items: list[str], n: int = 15) -> str:
+    s = ", ".join(items[:n]) + (f" … (+{len(items) - n})" if len(items) > n else "")
+    return cut(s or "–", 700)  # 6 listfält × 700 + övrigt < 6000 (Discords gräns per embed)
+
+
+def overview_embed(*, hosts: list[Host], guests: int, remote_errors: list[str], states: list,
+                   patches: list, last_poll: float | None, last_error: str, next_poll: float | None,
+                   dry_run: bool, auto_patch: bool) -> discord.Embed:
+    """states: HostState (ej resolved), patches: aktiva PatchState."""
+    ok = not last_error and not remote_errors and last_poll
+    e = discord.Embed(title="📊 aipatch status",
+                      color=discord.Color.green() if ok else discord.Color.orange())
+    poll = ts(last_poll) if last_poll else "aldrig (startar)"
+    if next_poll:
+        poll += f", nästa <t:{int(next_poll)}:R>"
+    flags = f"DRY_RUN={'på' if dry_run else 'av'} · AUTO_PATCH={'på' if auto_patch else 'av'}"
+    e.description = f"Senaste poll: {poll}\n{flags}"
+    if last_error:
+        e.add_field(name="⚠️ Senaste poll misslyckades", value=cut(last_error, 400), inline=False)
+    reboot = [h for h in hosts if h.needs_reboot]
+    upd = [h for h in hosts if h.updates_count]
+    sec = sum(h.security_updates_count for h in hosts)
+    e.add_field(name="PatchMon", value=f"{len(hosts)} hosts\n{len(reboot)} behöver omstart\n"
+                f"{len(upd)} har uppdateringar ({sec} säkerhet)", inline=True)
+    pdm = f"{guests} gäster"
+    if remote_errors:
+        pdm += f"\n⚠️ Svarar inte: {', '.join(remote_errors)}"
+    e.add_field(name="PDM", value=cut(pdm, 300), inline=True)
+    for state, label in STATE_LABEL.items():
+        rows = [s for s in states if s.state == state]
+        if not rows:
+            continue
+        names = [s.name + (f" (påminner {ts(s.remind_at)})" if state == "declined" and s.remind_at else "")
+                 for s in rows]
+        e.add_field(name=f"{label} ({len(rows)})", value=_names(names), inline=False)
+    if patches:
+        e.add_field(name=f"🩹 Patchning pågår ({len(patches)})",
+                    value=_names([f"{p.name} ({p.status})" for p in patches]), inline=False)
+    if not any(s.state in STATE_LABEL for s in states) and not patches and not last_error:
+        e.add_field(name="Läge", value="Inget att göra just nu 👍", inline=False)
+    e.set_footer(text="/status host:<namn> för detaljer")
+    return e
+
+
+def host_embed(host: Host, state, patch, guest, excluded: bool, events: list) -> discord.Embed:
+    e = discord.Embed(title=cut(f"🖥️ {host.friendly_name}", 256), color=discord.Color.blurple())
+    e.add_field(name="Host", value=cut(f"{host.hostname} ({host.ip or '?'})", 200), inline=True)
+    e.add_field(name="OS", value=cut(host.os or "?", 200), inline=True)
+    e.add_field(name="Uppdateringar", value=f"{host.updates_count} ({host.security_updates_count} säkerhet)",
+                inline=True)
+    e.add_field(name="Behöver omstart", value="Ja" if host.needs_reboot else "Nej", inline=True)
+    if excluded:
+        g = "Undantagen (EXCLUDE_HOSTS / PDM)"
+    else:
+        g = guest.label if guest else "Ingen unik VM/LXC i PDM"
+    e.add_field(name="Proxmox", value=cut(g, 200), inline=True)
+    if state and state.state != "resolved":
+        s = STATE_LABEL.get(state.state, state.state)
+        if state.remind_at and state.state in ("declined", "rebooted"):
+            s += f" – {ts(state.remind_at)}"
+        e.add_field(name="Omstart", value=s, inline=False)
+    if patch:
+        e.add_field(name="Senaste patchning", value=f"{patch.status} {ts(patch.triggered_at)}", inline=False)
+    if events:
+        lines = [f"{ts(r['ts'])} {r['action']}" + (f" ({r['actor']})" if r["actor"] else "")
+                 + (f": {cut(r['detail'], 80)}" if r["detail"] else "") for r in events]
+        e.add_field(name="Historik", value=cut("\n".join(lines), 1000), inline=False)
+    e.set_footer(text=f"PatchMon-id {host.id}")
+    return e

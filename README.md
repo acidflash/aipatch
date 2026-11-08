@@ -20,6 +20,16 @@ matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes
 Proxmox-config (`ipconfigN` för cloud-init, `netN` för LXC) måste den matcha PatchMons IP.
 Med DHCP går IP:n inte att se via PDM – då gäller bara namnmatchningen.
 
+## Kommandon
+Skriv i bot-kanalen (svaret syns bara för dig):
+- `/status` – översikt: senaste poll, DRY_RUN/AUTO_PATCH, antal hosts/omstarter/uppdateringar,
+  PDM-remotes som inte svarar, väntande frågor, nekade (med påminnelsetid), pågående omstarter och patchningar.
+- `/status host:<namn>` – detaljer för en host (autocomplete): uppdateringar, Proxmox-gäst, state och historik.
+
+Kommandot registreras i servern där `DISCORD_CHANNEL_ID` ligger när boten startar. Bot-inbjudningar
+med scope `bot` ger rätt behörighet. Syns kommandot inte, bjud in boten igen med scopes
+`bot` + `applications.commands`. Kommandot fungerar bara i bot-kanalen.
+
 ## Flöde
 | State | Betyder |
 |---|---|
