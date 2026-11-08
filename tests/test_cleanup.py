@@ -1,0 +1,111 @@
+from types import SimpleNamespace
+
+import discord
+import pytest
+
+from app.patchmon import Host
+from tests.test_poll import make_bot
+
+BOT_ID = 999
+
+
+class FakeMsg:
+    def __init__(self, mid, author, channel):
+        self.id, self.author, self._ch = mid, SimpleNamespace(id=author), channel
+
+    async def delete(self):
+        self._ch.deleted.append(self.id)
+
+
+class FakeChannel:
+    def __init__(self, msgs):
+        self.deleted: list[int] = []
+        self.msgs = [FakeMsg(m, a, self) for m, a in msgs]
+        self.next_id = 100
+
+    async def history(self, limit=None):
+        for m in self.msgs:
+            yield m
+
+    def get_partial_message(self, mid):
+        return FakeMsg(mid, BOT_ID, self)
+
+    async def send(self, **kw):
+        self.next_id += 1
+        return SimpleNamespace(id=self.next_id)
+
+
+def bot_with(tmp_path, ch):
+    bot = make_bot(tmp_path)
+
+    async def channel():
+        return ch
+
+    bot.channel = channel
+    bot._connection.user = SimpleNamespace(id=BOT_ID)
+    return bot
+
+
+def host(needs_reboot=True):
+    return Host("h1", "web01.lan", "web01", "10.0.0.1", needs_reboot, 1, 0, "debian")
+
+
+@pytest.mark.asyncio
+async def test_cleanup_keeps_active_and_other_users(tmp_path):
+    # 1 = aktiv fråga, 2 = löst host, 3 = gammal påminnelse, 4 = senaste patch, 5 = annan användare
+    ch = FakeChannel([(1, BOT_ID), (2, BOT_ID), (3, BOT_ID), (4, BOT_ID), (5, 123)])
+    bot = bot_with(tmp_path, ch)
+    bot.store.upsert("a", "a", "pending", 1)
+    bot.store.upsert("b", "b", "resolved", 2)
+    bot.store.set_patch("a", "a", "r1", "completed", 4)
+    assert await bot.cleanup_channel() == 2
+    assert sorted(ch.deleted) == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_resolve_deletes_message(tmp_path):
+    ch = FakeChannel([])
+    bot = bot_with(tmp_path, ch)
+    bot.store.upsert("h1", "web01", "rebooted", 42, 0)
+    await bot.handle_host(host(needs_reboot=False), 1.0)
+    assert bot.store.get("h1").state == "resolved"
+    assert ch.deleted == [42]
+
+
+@pytest.mark.asyncio
+async def test_resolve_edits_when_cleanup_disabled(tmp_path):
+    ch = FakeChannel([])
+    bot = bot_with(tmp_path, ch)
+    bot.cfg = bot.cfg.__class__(**{**bot.cfg.__dict__, "cleanup_messages": False})
+    edited = []
+
+    async def edit(mid, text, color):
+        edited.append(mid)
+
+    bot.edit_message = edit
+    bot.store.upsert("h1", "web01", "rebooted", 42, 0)
+    await bot.handle_host(host(needs_reboot=False), 1.0)
+    assert ch.deleted == [] and edited == [42]
+
+
+@pytest.mark.asyncio
+async def test_reminder_replaces_old_question(tmp_path, monkeypatch):
+    ch = FakeChannel([])
+    bot = bot_with(tmp_path, ch)
+    h = host()
+    bot.target_for = lambda _h: object()
+
+    async def system(_id):
+        return {}
+
+    async def summarize(_h, _s):
+        return "ok"
+
+    bot.pm.system = system
+    bot.ai.summarize = summarize
+    monkeypatch.setattr("app.main.ask_embed", lambda *a, **k: discord.Embed())
+    bot.store.upsert("h1", "web01", "declined", 42, 0)
+    await bot.handle_host(h, 1.0)
+    st = bot.store.get("h1")
+    assert st.state == "pending" and st.message_id == 101
+    assert ch.deleted == [42]

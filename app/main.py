@@ -129,6 +129,11 @@ class Bot(discord.Client):
 
     # --- slash-kommandon ---
     def _register_commands(self):
+        @self.tree.command(name="cleanup",
+                           description="Radera botens meddelanden om hosts som inte längre behöver omstart")
+        async def cleanup(it: discord.Interaction):
+            await self.on_cleanup(it)
+
         @self.tree.command(name="reboots", description="Visa hosts som behöver startas om")
         async def reboots(it: discord.Interaction):
             await self.on_reboots(it)
@@ -165,6 +170,21 @@ class Bot(discord.Client):
             log.info("Slash-kommandon registrerade i server %s", guild.id)
         except discord.HTTPException as e:
             log.warning("Kunde inte registrera slash-kommandon: %s", e)
+
+    async def on_cleanup(self, it: discord.Interaction):
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /cleanup i <#{self.cfg.discord_channel_id}>.",
+                                           ephemeral=True)
+            return
+        await it.response.defer(ephemeral=True, thinking=True)
+        log.info("%s startade rensning av kanalen", it.user.display_name)
+        try:
+            n = await self.cleanup_channel()
+        except discord.HTTPException as e:
+            await it.followup.send(f"⚠️ Rensningen misslyckades: {e}"[:1900], ephemeral=True)
+            return
+        await it.followup.send(f"🧹 Raderade {n} meddelanden. Kvar: det som fortfarande behöver åtgärdas.",
+                               ephemeral=True)
 
     async def on_reboots(self, it: discord.Interaction):
         if it.channel_id != self.cfg.discord_channel_id:
@@ -333,12 +353,17 @@ class Bot(discord.Client):
             msg = await (await self.channel()).send(embed=unmanaged_embed(h, self.excluded(h)))
             self.store.upsert(h.id, h.friendly_name, "unmanaged", msg.id)
             self.store.log(h.id, h.friendly_name, "unmanaged")
+            if st and self.cfg.cleanup_messages:
+                await self.delete_message(st.message_id)  # ersatt av det nya
         elif action == RESOLVE:
             # villkorad övergång först så ett samtidigt Approve inte skrivs över
             if self.store.transition(h.id, st.state, "resolved"):
                 self.store.log(h.id, h.friendly_name, "resolved")
-                await self.edit_message(st.message_id, "✅ Behöver inte längre startas om",
-                                        discord.Color.green())
+                if self.cfg.cleanup_messages:
+                    await self.delete_message(st.message_id)  # klar – kanalen visar bara det som återstår
+                else:
+                    await self.edit_message(st.message_id, "✅ Behöver inte längre startas om",
+                                            discord.Color.green())
 
     async def ask(self, h: Host, prev):
         reminder = prev is not None and prev.state in ("declined", "rebooted")
@@ -362,7 +387,48 @@ class Bot(discord.Client):
             raise
         self.store.set_message(h.id, msg.id)
         self.store.log(h.id, h.friendly_name, "asked", detail="reminder" if reminder else "")
+        if prev and self.cfg.cleanup_messages:
+            await self.delete_message(prev.message_id)  # gammal fråga/status ersatt av den nya
         log.info("Frågade om omstart av %s", h.friendly_name)
+
+    async def delete_message(self, message_id: int | None):
+        if not message_id:
+            return
+        try:
+            await (await self.channel()).get_partial_message(message_id).delete()
+        except discord.NotFound:
+            pass
+        except discord.HTTPException as e:
+            log.warning("Kunde inte radera meddelande %s: %s", message_id, e)
+
+    def keep_message_ids(self) -> set[int]:
+        """Meddelanden som fortfarande är aktuella: öppna omstartsärenden + senaste patch per host."""
+        ids = {s.message_id for s in self.store.all_active()}
+        ids |= {p.message_id for p in self.store.all_patches()}
+        return {i for i in ids if i}
+
+    async def cleanup_channel(self) -> int:
+        """Radera botens egna meddelanden som inte längre är aktuella.
+
+        Kandidaterna väljs under poll-låset, så en fråga som just skickas (message_id ännu inte
+        sparat) inte räknas som inaktuell. Ett meddelande som en gång blivit inaktuellt blir aldrig
+        aktuellt igen, så själva raderingen (långsam vid rate limits) sker utanför låset.
+        """
+        async with self._poll_lock:
+            keep = self.keep_message_ids()
+            ch = await self.channel()
+            stale = [m async for m in ch.history(limit=None)
+                     if m.author.id == self.user.id and m.id not in keep]
+        deleted = 0
+        for m in stale:
+            if m.id in self.keep_message_ids():
+                continue  # extra säkerhet
+            try:
+                await m.delete()
+                deleted += 1
+            except discord.NotFound:
+                pass
+        return deleted
 
     async def edit_message(self, message_id: int | None, text: str, color: discord.Color):
         if not message_id:

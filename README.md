@@ -27,12 +27,18 @@ Skriv i bot-kanalen (svaret syns bara för dig):
 - `/status host:<namn>` – detaljer för en host (autocomplete): uppdateringar, Proxmox-gäst, state och historik.
 - `/reboots` – hosts som behöver startas om: var frågan står (väntar, nekad + påminnelse, startar om,
   ej frågad än) och vilken VM/LXC som startas om, eller om det måste göras manuellt.
+- `/cleanup` – raderar botens gamla meddelanden i kanalen som inte längre är aktuella (lösta hosts,
+  ersatta frågor). Kvar blir öppna omstartsfrågor/statusar och senaste patch-meddelandet per host.
 - `/poll` – läser PatchMon och PDM direkt i stället för att vänta på nästa intervall (frågor/patchningar
   skickas som vanligt). Nästa schemalagda poll räknas från den manuella. Krockar aldrig med en pågående poll.
 
 Kommandona registreras i servern där `DISCORD_CHANNEL_ID` ligger när boten startar. Bot-inbjudningar
 med scope `bot` ger rätt behörighet. Syns kommandona inte, bjud in boten igen med scopes
 `bot` + `applications.commands`. Kommandona fungerar bara i bot-kanalen.
+
+**Städning (`CLEANUP_MESSAGES=true`, standard):** när PatchMon slutar flagga en host raderas dess
+meddelande, och när en påminnelse skickas raderas den gamla frågan. Kanalen visar då bara det som
+återstår. Historiken finns kvar i tabellen `events`. `false` = meddelanden markeras ✅ i stället.
 
 ## Flöde
 | State | Betyder |
