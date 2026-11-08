@@ -72,10 +72,16 @@ def parse_resources(data) -> list[Guest]:
     return out
 
 
-def find_guest(host, guests: list[Guest]) -> Guest | None:
-    """Unik gäst vars namn matchar PatchMon hostname (kort eller FQDN) eller friendly_name."""
+def find_guest(host, guests: list[Guest], link: tuple[str, int] | None = None,
+               taken: set[tuple[str, int]] = frozenset()) -> Guest | None:
+    """Manuell koppling (remote, vmid) om den finns – annars unik gäst vars namn matchar PatchMon
+    hostname (kort eller FQDN) eller friendly_name. En koppling till en gäst som inte finns ger None
+    (ingen fallback till namn – kopplingen är ett uttryckligt val). `taken` = gäster som är manuellt
+    kopplade till andra hosts; de namnmatchas aldrig, så en gäst har högst en host."""
+    if link:
+        return next((g for g in guests if (g.remote, g.vmid) == tuple(link)), None)
     names = {n.lower() for n in (host.hostname, host.hostname.split(".")[0], host.friendly_name) if n}
-    hits = [g for g in guests if g.name.lower() in names]
+    hits = [g for g in guests if g.name.lower() in names and (g.remote, g.vmid) not in taken]
     return hits[0] if len(hits) == 1 else None
 
 

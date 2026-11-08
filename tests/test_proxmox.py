@@ -172,3 +172,15 @@ async def test_shutdown_permission_denied_fails_fast():
     with pytest.raises(ProxmoxError, match="VM.PowerMgmt"):
         await reboot(f.client(), G, "", 10, False, 0)   # skulle annars vänta 10+5 min
     assert not any(p.endswith("/start") for _, p in f.calls)
+
+
+def test_find_guest_manual_link_wins_over_name():
+    from app.patchmon import Host
+    from app.proxmox import Guest, find_guest
+    h = Host("1", "web01.lan", "web01", "", True, 0, 0, "")
+    by_name = Guest("pve1", 100, "qemu", "web01", "n", "running")
+    other = Guest("pve2", 205, "lxc", "ubuntu-gammal", "n", "running")
+    guests = [by_name, other]
+    assert find_guest(h, guests) == by_name
+    assert find_guest(h, guests, ("pve2", 205)) == other
+    assert find_guest(h, guests, ("pve2", 999)) is None  # ingen fallback till namn

@@ -49,7 +49,7 @@ def unmanaged_embed(host: Host, excluded: bool = False) -> discord.Embed:
     why = ("Hosten är undantagen (EXCLUDE_HOSTS eller PDM själv) – boten kan inte starta den igen "
            "efter shutdown. Starta om manuellt." if excluded else
            "Hittar ingen unik VM/LXC i Proxmox med samma namn, så boten kan inte starta om "
-           "den. Gör det manuellt eller ge gästen samma namn som i PatchMon.")
+           "den. Koppla den med `/link`, ge gästen samma namn som i PatchMon, eller starta om manuellt.")
     return discord.Embed(
         title=cut(f"ℹ️ {host.friendly_name} behöver startas om", 256),
         description=why,
@@ -150,7 +150,8 @@ def overview_embed(*, hosts: list[Host], guests: int, remote_errors: list[str], 
     return e
 
 
-def host_embed(host: Host, state, patch, guest, excluded: bool, events: list) -> discord.Embed:
+def host_embed(host: Host, state, patch, guest, excluded: bool, events: list,
+               linked: bool = False) -> discord.Embed:
     e = discord.Embed(title=cut(f"🖥️ {host.friendly_name}", 256), color=discord.Color.blurple())
     e.add_field(name="Host", value=cut(f"{host.hostname} ({host.ip or '?'})", 200), inline=True)
     e.add_field(name="OS", value=cut(host.os or "?", 200), inline=True)
@@ -160,7 +161,9 @@ def host_embed(host: Host, state, patch, guest, excluded: bool, events: list) ->
     if excluded:
         g = "Undantagen (EXCLUDE_HOSTS / PDM)"
     else:
-        g = guest.label if guest else "Ingen unik VM/LXC i PDM"
+        g = guest.label if guest else "Ingen unik VM/LXC i PDM – koppla med /link"
+        if linked:
+            g = (guest.label if guest else "Kopplad gäst finns inte i PDM") + " (manuell koppling)"
     e.add_field(name="Proxmox", value=cut(g, 200), inline=True)
     if state and state.state != "resolved":
         s = STATE_LABEL.get(state.state, state.state)
@@ -191,7 +194,7 @@ def reboots_embed(rows: list, last_poll: float | None) -> discord.Embed:
                 state += f" – {ts(st.remind_at)}"
         else:
             state = "🆕 Ej frågad än"
-        where = "undantagen" if excluded else (guest.label if guest else "ingen VM/LXC i PDM – manuellt")
+        where = "undantagen" if excluded else (guest.label if guest else "ingen VM/LXC i PDM – koppla med /link")
         lines.append(f"**{cut(h.friendly_name, 60)}** · {state}\n  {cut(where, 120)}")
     if lines:
         text = ""

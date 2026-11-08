@@ -109,3 +109,66 @@ async def test_reminder_replaces_old_question(tmp_path, monkeypatch):
     st = bot.store.get("h1")
     assert st.state == "pending" and st.message_id == 101
     assert ch.deleted == [42]
+
+
+def test_link_makes_unmanaged_host_managed(tmp_path):
+    from app.proxmox import Guest
+    bot = make_bot(tmp_path)
+    h = host()
+    bot.guests = [Guest("pve2", 205, "lxc", "annat-namn", "n", "running")]
+    assert bot.target_for(h) is None
+    bot.store.set_link(h.id, "pve2", 205, "jonas")
+    assert bot.target_for(h).vmid == 205
+    assert bot.store.del_link(h.id) and not bot.store.del_link(h.id)
+    assert bot.target_for(h) is None
+
+
+def test_link_respects_exclude(tmp_path):
+    from app.proxmox import Guest
+    bot = make_bot(tmp_path)
+    bot.cfg = bot.cfg.__class__(**{**bot.cfg.__dict__, "exclude_hosts": frozenset({"annat-namn"})})
+    bot.guests = [Guest("pve2", 205, "lxc", "annat-namn", "n", "running")]
+    bot.store.set_link("h1", "pve2", 205, "jonas")
+    assert bot.excluded(host()) and bot.target_for(host()) is None
+
+
+def test_link_change_invalidates_pending_question(tmp_path):
+    bot = make_bot(tmp_path)
+    edits = []
+
+    async def edit(mid, text, color):
+        edits.append(mid)
+
+    bot.edit_message = edit
+    bot._spawn = lambda coro: coro.close()  # kör inte Discord-anropet i testet
+    bot.store.upsert("h1", "web01", "pending", 42)
+    assert bot.invalidate_question(host()) is None
+    st = bot.store.get("h1")
+    assert st.state == "declined" and st.remind_at == 0  # gamla Approve avvisas, ny fråga nästa poll
+    bot.store.upsert("h1", "web01", "rebooting", 42)
+    assert "pågår" in bot.invalidate_question(host())
+
+
+def test_linked_guest_is_not_name_matched_by_other_host(tmp_path):
+    from app.patchmon import Host
+    from app.proxmox import Guest
+    bot = make_bot(tmp_path)
+    g = Guest("pve1", 100, "qemu", "web01", "n", "running")
+    bot.guests = [g]
+    other = Host("h2", "db01.lan", "db01", "", True, 0, 0, "")
+    bot.store.set_link("h2", "pve1", 100, "jonas")
+    assert bot.guest_for(other) == g
+    assert bot.guest_for(host()) is None  # web01 namnmatchar inte längre en gäst som är kopplad bort
+
+
+def test_two_hosts_same_name_get_no_target(tmp_path):
+    from app.patchmon import Host
+    from app.proxmox import Guest
+    bot = make_bot(tmp_path)
+    bot.guests = [Guest("pve1", 100, "qemu", "web01", "n", "running")]
+    a = Host("a", "web01.lan", "web01", "", True, 0, 0, "")
+    b = Host("b", "web01.other", "web01", "", True, 0, 0, "")
+    bot.hosts = {"a": a, "b": b}
+    assert bot.guest_for(a) is None and bot.guest_for(b) is None
+    bot.store.set_link("b", "pve1", 100, "jonas")  # löses med /link
+    assert bot.guest_for(b).vmid == 100 and bot.guest_for(a) is None

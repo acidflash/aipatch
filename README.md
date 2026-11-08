@@ -12,6 +12,7 @@ Behöver hosten startas om efteråt tar det vanliga Approve/Decline-flödet öve
 
 **Koppling host → gäst:** PatchMon-hostens `hostname` (även kortnamn av FQDN) eller `friendly_name`
 matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes, annars ingen knapp.
+Matchar namnen inte går hosten att koppla manuellt med `/link` (sparas i tabellen `host_link`).
 
 **Omstart:** PDM har ingen reboot-endpoint, så det görs som `shutdown` (ACPI) → vänta `stopped` →
 `start` → vänta `running`. Start försöks 3 gånger; misslyckas den larmar boten att gästen är avstängd.
@@ -27,6 +28,9 @@ Skriv i bot-kanalen (svaret syns bara för dig):
 - `/status host:<namn>` – detaljer för en host (autocomplete): uppdateringar, Proxmox-gäst, state och historik.
 - `/reboots` – hosts som behöver startas om: var frågan står (väntar, nekad + påminnelse, startar om,
   ej frågad än) och vilken VM/LXC som startas om, eller om det måste göras manuellt.
+- `/link host:<host> guest:<VM/LXC>` – koppla en host till rätt gäst när namnen inte matchar (båda med
+  autocomplete). Kopplingen vinner över namnmatchning. `/unlink host:<host>` tar bort den.
+  En gäst kan bara höra till en host. Väntar en fråga när kopplingen ändras skickas en ny med rätt mål.
 - `/cleanup` – raderar botens gamla meddelanden i kanalen som inte längre är aktuella (lösta hosts,
   ersatta frågor). Kvar blir öppna omstartsfrågor/statusar och senaste patch-meddelandet per host.
 - `/poll` – läser PatchMon och PDM direkt i stället för att vänta på nästa intervall (frågor/patchningar

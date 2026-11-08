@@ -35,6 +35,9 @@ class Store:
             CREATE TABLE IF NOT EXISTS events(
                 id INTEGER PRIMARY KEY, ts REAL, host_id TEXT, name TEXT,
                 action TEXT, actor TEXT, detail TEXT);
+            CREATE TABLE IF NOT EXISTS host_link(
+                host_id TEXT PRIMARY KEY, remote TEXT NOT NULL, vmid INTEGER NOT NULL,
+                linked_by TEXT, linked_at REAL);
             CREATE TABLE IF NOT EXISTS patch_state(
                 host_id TEXT PRIMARY KEY, name TEXT, run_id TEXT, status TEXT NOT NULL,
                 message_id INTEGER, triggered_at REAL);
@@ -107,3 +110,16 @@ class Store:
 
     def all_patches(self) -> list[PatchState]:
         return [self._ps(r) for r in self.db.execute("SELECT * FROM patch_state").fetchall()]
+
+    # --- manuell koppling host -> gäst ---
+    def links(self) -> dict[str, tuple[str, int]]:
+        return {r["host_id"]: (r["remote"], r["vmid"]) for r in self.db.execute("SELECT * FROM host_link")}
+
+    def set_link(self, host_id: str, remote: str, vmid: int, by: str):
+        self.db.execute("""INSERT INTO host_link(host_id,remote,vmid,linked_by,linked_at) VALUES(?,?,?,?,?)
+                           ON CONFLICT(host_id) DO UPDATE SET remote=excluded.remote, vmid=excluded.vmid,
+                             linked_by=excluded.linked_by, linked_at=excluded.linked_at""",
+                        (host_id, remote, vmid, by, time.time()))
+
+    def del_link(self, host_id: str) -> bool:
+        return self.db.execute("DELETE FROM host_link WHERE host_id=?", (host_id,)).rowcount == 1

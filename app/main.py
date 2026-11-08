@@ -62,9 +62,37 @@ class Bot(discord.Client):
         self._tasks.add(t)
         t.add_done_callback(self._tasks.discard)
 
+    def guest_for(self, host: Host) -> Guest | None:
+        links = self.store.links()
+        if host.id in links:
+            return find_guest(host, self.guests, links[host.id])
+        taken = set(links.values())
+        g = find_guest(host, self.guests, taken=taken)
+        # en gäst får bara ha en host: namnmatchar fler okopplade hosts samma gäst är ingen av dem säker
+        if g and any(o.id != host.id and o.id not in links and find_guest(o, self.guests, taken=taken) == g
+                     for o in self.hosts.values()):
+            return None
+        return g
+
+    def invalidate_question(self, h: Host) -> str | None:
+        """Kopplingen ändras: en väntande fråga gällde gamla målet och får inte kunna godkännas.
+        Returnerar felmeddelande om ändringen inte får göras just nu."""
+        st = self.store.get(h.id)
+        if not st:
+            return None
+        if st.state == "rebooting":
+            return f"Omstart av {h.friendly_name} pågår – vänta tills den är klar."
+        if st.state == "pending":
+            # atomiskt: ett samtidigt Approve vinner antingen (rebooting) eller avvisas ("Redan hanterad")
+            if not self.store.transition(h.id, "pending", "declined", 0):
+                return f"Frågan för {h.friendly_name} hanterades precis – försök igen."
+            self._spawn(self.edit_message(st.message_id, "🔗 Kopplingen ändrades – ny fråga kommer",
+                                          discord.Color.light_grey()))
+        return None
+
     def excluded(self, host: Host) -> bool:
         names = {n.lower() for n in (host.hostname, host.hostname.split(".")[0], host.friendly_name) if n}
-        g = find_guest(host, self.guests)
+        g = self.guest_for(host)
         if g:
             names.add(g.name.lower())
         return bool(names & self.cfg.exclude_hosts)
@@ -72,7 +100,7 @@ class Bot(discord.Client):
     def target_for(self, host: Host) -> Guest | None:
         if self.excluded(host):
             return None
-        return find_guest(host, self.guests)
+        return self.guest_for(host)
 
     async def channel(self) -> discord.abc.Messageable:
         return self.get_channel(self.cfg.discord_channel_id) or await self.fetch_channel(
@@ -129,6 +157,35 @@ class Bot(discord.Client):
 
     # --- slash-kommandon ---
     def _register_commands(self):
+        @self.tree.command(name="link", description="Koppla en PatchMon-host till en VM/LXC i Proxmox")
+        @app_commands.describe(host="Hosten i PatchMon", guest="VM/LXC i Proxmox (via PDM)")
+        async def link(it: discord.Interaction, host: str, guest: str):
+            await self.on_link(it, host, guest)
+
+        @self.tree.command(name="unlink", description="Ta bort manuell koppling host → VM/LXC")
+        @app_commands.describe(host="Hosten i PatchMon")
+        async def unlink(it: discord.Interaction, host: str):
+            await self.on_unlink(it, host)
+
+        @link.autocomplete("host")
+        async def link_host_ac(it: discord.Interaction, current: str):
+            return self.host_choices(it, current)
+
+        @unlink.autocomplete("host")
+        async def unlink_host_ac(it: discord.Interaction, current: str):
+            linked = self.store.links()
+            return self.host_choices(it, current, only=lambda h: h.id in linked)
+
+        @link.autocomplete("guest")
+        async def link_guest_ac(it: discord.Interaction, current: str):
+            if it.channel_id != self.cfg.discord_channel_id:
+                return []
+            cur = current.lower()
+            hits = sorted((g for g in self.guests if cur in g.label.lower()),
+                          key=lambda g: (g.name.lower(), g.remote, g.vmid))
+            return [app_commands.Choice(name=g.label[:100], value=f"{g.remote}:{g.vmid}"[:100])
+                    for g in hits[:25]]
+
         @self.tree.command(name="cleanup",
                            description="Radera botens meddelanden om hosts som inte längre behöver omstart")
         async def cleanup(it: discord.Interaction):
@@ -149,13 +206,17 @@ class Bot(discord.Client):
 
         @status.autocomplete("host")
         async def host_autocomplete(it: discord.Interaction, current: str):
-            if it.channel_id != self.cfg.discord_channel_id:
-                return []  # visa inte hostnamn utanför den privata kanalen
-            cur = current.lower()
-            hits = sorted((h for h in self.hosts.values() if cur in h.friendly_name.lower()),
-                          key=lambda h: h.friendly_name.lower())
-            # value = id så långa namn inte kapas till något som inte går att slå upp
-            return [app_commands.Choice(name=h.friendly_name[:100], value=h.id[:100]) for h in hits[:25]]
+            return self.host_choices(it, current)
+
+    def host_choices(self, it: discord.Interaction, current: str, only=None) -> list[app_commands.Choice]:
+        if it.channel_id != self.cfg.discord_channel_id:
+            return []  # visa inte hostnamn utanför den privata kanalen
+        cur = current.lower()
+        hits = sorted((h for h in self.hosts.values()
+                       if cur in h.friendly_name.lower() and (only is None or only(h))),
+                      key=lambda h: h.friendly_name.lower())
+        # value = id så långa namn inte kapas till något som inte går att slå upp
+        return [app_commands.Choice(name=h.friendly_name[:100], value=h.id[:100]) for h in hits[:25]]
 
     async def _sync_commands(self):
         # guild-sync syns direkt (global sync kan dröja); guilden = den där bot-kanalen ligger
@@ -170,6 +231,62 @@ class Bot(discord.Client):
             log.info("Slash-kommandon registrerade i server %s", guild.id)
         except discord.HTTPException as e:
             log.warning("Kunde inte registrera slash-kommandon: %s", e)
+
+    async def on_link(self, it: discord.Interaction, query: str, guest_ref: str):
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /link i <#{self.cfg.discord_channel_id}>.", ephemeral=True)
+            return
+        h = self.find_host(query)
+        if not h:
+            await it.response.send_message(f"Hittar ingen host som heter `{query}`.", ephemeral=True)
+            return
+        remote, _, vmid = guest_ref.rpartition(":")
+        g = next((g for g in self.guests if g.remote == remote and str(g.vmid) == vmid), None)
+        if not g:
+            await it.response.send_message("Välj gästen i listan (hittar den inte i PDM).", ephemeral=True)
+            return
+        ref = (g.remote, g.vmid)
+        other = {self.hosts[hid].friendly_name if hid in self.hosts else hid
+                 for hid, r in self.store.links().items() if r == ref and hid != h.id}
+        # även hosts som når gästen via namnmatchning – en gäst får bara ha en host
+        other |= {o.friendly_name for o in self.hosts.values()
+                  if o.id != h.id and (g2 := self.guest_for(o)) and (g2.remote, g2.vmid) == ref}
+        if other:
+            await it.response.send_message(
+                f"{g.label} hör redan till {', '.join(sorted(other))} (koppling eller samma namn). "
+                "Kör /unlink eller byt namn först.", ephemeral=True)
+            return
+        if err := self.invalidate_question(h):
+            await it.response.send_message(err, ephemeral=True)
+            return
+        who = it.user.display_name
+        self.store.set_link(h.id, g.remote, g.vmid, who)
+        self.store.log(h.id, h.friendly_name, "linked", who, g.label)
+        log.info("%s kopplade %s till %s", who, h.friendly_name, g.label)
+        msg = f"🔗 {h.friendly_name} → {g.label}"
+        if self.excluded(h):
+            msg += "\n⚠️ Hosten/gästen är undantagen (EXCLUDE_HOSTS/PDM) – startas inte om av boten."
+        elif h.needs_reboot:
+            msg += "\nFråga om omstart kommer vid nästa poll (eller kör /poll)."
+        await it.response.send_message(msg, ephemeral=True)
+
+    async def on_unlink(self, it: discord.Interaction, query: str):
+        if it.channel_id != self.cfg.discord_channel_id:
+            await it.response.send_message(f"Använd /unlink i <#{self.cfg.discord_channel_id}>.", ephemeral=True)
+            return
+        h = self.find_host(query)
+        if not h or h.id not in self.store.links():
+            await it.response.send_message(f"`{query}` har ingen manuell koppling.", ephemeral=True)
+            return
+        if err := self.invalidate_question(h):
+            await it.response.send_message(err, ephemeral=True)
+            return
+        self.store.del_link(h.id)
+        who = it.user.display_name
+        self.store.log(h.id, h.friendly_name, "unlinked", who)
+        log.info("%s tog bort kopplingen för %s", who, h.friendly_name)
+        await it.response.send_message(f"Koppling borttagen för {h.friendly_name}. Namnmatchning gäller igen.",
+                                       ephemeral=True)
 
     async def on_cleanup(self, it: discord.Interaction):
         if it.channel_id != self.cfg.discord_channel_id:
@@ -191,7 +308,7 @@ class Bot(discord.Client):
             await it.response.send_message(f"Använd /reboots i <#{self.cfg.discord_channel_id}>.",
                                            ephemeral=True)
             return
-        rows = [(h, self.store.get(h.id), find_guest(h, self.guests), self.excluded(h))
+        rows = [(h, self.store.get(h.id), self.guest_for(h), self.excluded(h))
                 for h in self.hosts.values() if h.needs_reboot]
         await it.response.send_message(embed=reboots_embed(rows, self.last_poll), ephemeral=True)
 
@@ -240,7 +357,8 @@ class Bot(discord.Client):
                                                ephemeral=True)
                 return
             embed = host_embed(h, self.store.get(h.id), self.store.get_patch(h.id),
-                               find_guest(h, self.guests), self.excluded(h), self.store.events(h.id))
+                               self.guest_for(h), self.excluded(h), self.store.events(h.id),
+                               linked=h.id in self.store.links())
         else:
             embed = overview_embed(
                 hosts=list(self.hosts.values()), guests=len(self.guests), remote_errors=self.remote_errors,
@@ -466,7 +584,8 @@ class Bot(discord.Client):
         if not target:
             await it.response.send_message("Hittar ingen unik VM/LXC i Proxmox med det namnet.", ephemeral=True)
             return
-        if self.remote_errors:
+        # namnmatchning kan bli tvetydig när remotes saknas – en manuell koppling (remote+vmid) kan inte det
+        if self.remote_errors and host_id not in self.store.links():
             await it.response.send_message(
                 f"PDM-remotes svarar inte ({', '.join(self.remote_errors)}) – kan inte garantera att "
                 "rätt gäst matchas. Försök igen senare.", ephemeral=True)

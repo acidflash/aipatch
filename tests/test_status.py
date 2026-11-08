@@ -70,7 +70,7 @@ def test_reboots_embed():
     assert e.title == "🔁 Behöver omstart (3)"
     d = e.description
     assert d.index("**a**") < d.index("**b**") < d.index("**c**")
-    assert "Ej frågad än" in d and "manuellt" in d
+    assert "Ej frågad än" in d and "/link" in d
     assert "❌ Nekad – <t:1700000000:f>" in d and "VM 101" in d
     assert "undantagen" in d
 
