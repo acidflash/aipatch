@@ -1,4 +1,5 @@
 import asyncio
+import dataclasses
 import logging
 import time
 from datetime import datetime
@@ -9,12 +10,12 @@ from discord import app_commands
 
 from . import config as cfgmod
 from .ai import Summarizer
-from .discord_ui import (RebootButton, ask_embed, ask_view, host_embed, overview_embed, patch_embed,
+from .discord_ui import (RebootButton, ask_embed, cut, ask_view, host_embed, overview_embed, patch_embed,
                          reboots_embed,
                          status_embed, ts, unmanaged_embed)
 from .logic import ASK, NOTIFY_UNMANAGED, RESOLVE, decide
 from .patching import (TERMINAL, PatchAuthError, PatchClient, PatchConflict, PatchRefused,
-                       should_patch)
+                       apt_errors, retry_due, should_patch)
 from .patchmon import Host, PatchMon
 from .proxmox import PDM, Guest, find_guest, reboot
 from .store import Store
@@ -456,7 +457,8 @@ class Bot(discord.Client):
             if st and st.state == "rebooting":
                 continue  # patcha inte mitt i en omstart
             if not should_patch(h, self.store.get_patch(h.id), now, self.cfg.auto_patch_cooldown_hours,
-                                self.patch_excluded(h)):
+                                self.patch_excluded(h), self.cfg.auto_patch_retry_min,
+                                self.cfg.auto_patch_retries):
                 continue
             try:
                 await self.start_patch(h)
@@ -481,6 +483,8 @@ class Bot(discord.Client):
                 log.exception("Kunde inte starta patchning av %s", h.friendly_name)
 
     async def start_patch(self, h: Host):
+        prev = self.store.get_patch(h.id)
+        attempt = prev.attempts + 1 if prev and retry_due(prev, self.cfg.auto_patch_retries) else 1
         if self.cfg.dry_run:
             log.info("[DRY_RUN] Skulle patcha %s (%d uppdateringar)", h.friendly_name, h.updates_count)
             msg = await (await self.channel()).send(embed=patch_embed(h, "", dry_run=True))
@@ -489,16 +493,17 @@ class Bot(discord.Client):
             return
         d = await self.patcher.trigger(h.id, self.cfg.auto_patch_immediate)
         run_id = d["patch_run_id"]
-        self.store.set_patch(h.id, h.friendly_name, run_id, "queued")
-        self.store.log(h.id, h.friendly_name, "patch_triggered", detail=run_id)
+        self.store.set_patch(h.id, h.friendly_name, run_id, "queued", attempts=attempt)
+        self.store.log(h.id, h.friendly_name, "patch_triggered",
+                       detail=run_id + (f" (försök {attempt})" if attempt > 1 else ""))
         run_at = d.get("run_at") or ""
         try:
             run_at = ts(datetime.fromisoformat(run_at.replace("Z", "+00:00")).timestamp())
         except ValueError:
             pass
         log.info("Startade patchning av %s (run %s, körs %s)", h.friendly_name, run_id, d.get("run_at"))
-        msg = await (await self.channel()).send(embed=patch_embed(h, run_at))
-        self.store.set_patch(h.id, h.friendly_name, run_id, "queued", msg.id)
+        msg = await (await self.channel()).send(embed=patch_embed(h, run_at, attempt=attempt))
+        self.store.set_patch(h.id, h.friendly_name, run_id, "queued", msg.id, attempts=attempt)
 
     async def check_patch_runs(self):
         for ps in self.store.active_patches():
@@ -517,18 +522,31 @@ class Bot(discord.Client):
             status = run.get("status") or ps.status
             if status == ps.status:
                 continue
-            self.store.set_patch_status(ps.host_id, status)
+            failed_at = time.time() if status == "failed" else None
+            self.store.set_patch_status(ps.host_id, status, failed_at)
             if status not in TERMINAL:
                 continue
-            self.store.log(ps.host_id, ps.name, f"patch_{status}", detail=run.get("error_message") or "")
+            err = cut(run.get("error_message") or status, 200)
+            apt = apt_errors(run.get("shell_output")) if status != "completed" else ""
+            self.store.log(ps.host_id, ps.name, f"patch_{status}",
+                           detail=(run.get("error_message") or "") + (f"\n{apt}" if apt else ""))
             if status == "completed":
                 extra = " – omstart krävs, fråga kommer" if run.get("reboot_required") else ""
                 await self.edit_message(ps.message_id, f"✅ Patchad{extra}", discord.Color.green())
                 log.info("Patchning av %s klar", ps.name)
             else:
-                err = run.get("error_message") or status
-                await self.edit_message(ps.message_id, f"⚠️ Patchning {status}: {err}", discord.Color.red())
-                log.warning("Patchning av %s: %s %s", ps.name, status, err)
+                text = f"⚠️ Patchning {status}: {err}"
+                if apt:
+                    text += f"\n```\n{apt}\n```"
+                if status == "failed":
+                    if retry_due(dataclasses.replace(ps, status=status), self.cfg.auto_patch_retries):
+                        when = failed_at + self.cfg.auto_patch_retry_min * 60
+                        text += f"\n🔁 Försöker igen {ts(when)} (om uppdateringar kvarstår)"
+                    else:
+                        when = failed_at + self.cfg.auto_patch_cooldown_hours * 3600
+                        text += f"\nNästa försök {ts(when)}"
+                await self.edit_message(ps.message_id, text, discord.Color.red())
+                log.warning("Patchning av %s: %s %s | %s", ps.name, status, err, apt.replace("\n", " | "))
 
     async def handle_host(self, h: Host, now: float):
         st = self.store.get(h.id)

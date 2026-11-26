@@ -37,10 +37,17 @@ class PatchState:
     status: str
     message_id: int | None
     triggered_at: float
+    attempts: int = 1  # försök i följd (1 = första, 2 = första omförsöket ...)
+
+
+def retry_due(prev: "PatchState", retries: int) -> bool:
+    """Misslyckad körning som ska försökas igen snart i stället för efter cooldown.
+    Typiskt tillfälliga fel: spegel mitt i synk (404), dpkg-låset upptaget av unattended-upgrades."""
+    return prev.status == "failed" and prev.attempts <= retries
 
 
 def should_patch(host: Host, prev: "PatchState | None", now: float, cooldown_h: float,
-                 excluded: bool) -> bool:
+                 excluded: bool, retry_min: float = 60, retries: int = 1) -> bool:
     if excluded or host.updates_count <= 0:
         return False
     if prev is None:
@@ -48,7 +55,22 @@ def should_patch(host: Host, prev: "PatchState | None", now: float, cooldown_h: 
     if prev.status not in TERMINAL:
         return False  # körning pågår
     # PatchMon kan flagga uppdateringar en stund efter körningen (ny rapport, hållna paket)
-    return now - prev.triggered_at >= cooldown_h * 3600
+    wait = retry_min * 60 if retry_due(prev, retries) else cooldown_h * 3600
+    return now - prev.triggered_at >= wait
+
+
+def apt_errors(output: str | None, limit: int = 700) -> str:
+    """Felraderna ur PatchMons shell_output (apt: 'E:' / 'Err:'), annars de sista raderna."""
+    lines = [ln.strip() for ln in (output or "").splitlines() if ln.strip()]
+    hits = [ln for ln in lines if ln.startswith(("E:", "Err:"))]
+    if not hits:
+        hits = [ln for ln in lines if not ln.startswith("---")][-5:]
+    out: list[str] = []
+    for ln in hits:
+        if ln not in out:
+            out.append(ln)
+    text = "\n".join(out)
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 class PatchClient:

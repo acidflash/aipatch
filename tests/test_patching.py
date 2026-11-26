@@ -88,3 +88,123 @@ async def test_trigger_refused_and_cooldown():
         await client(handler).trigger("h1", False)
     assert not should_patch(H, ps("refused", 1), NOW, 24, False)
     assert should_patch(H, ps("refused", 25), NOW, 24, False)
+
+
+SHELL_404 = """$ apt-get update -qq
+$ apt-get -o Dpkg::Options::=--force-confdef --with-new-pkgs upgrade -y
+Reading package lists...
+2 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.
+Err:1 http://security.ubuntu.com/ubuntu jammy-security/main amd64 libtiff5 amd64 4.3.0-6ubuntu0.14
+  404  Not Found [IP: 91.189.91.82 80]
+Get:2 http://archive.ubuntu.com/ubuntu jammy-updates/universe amd64 libdav1d5 amd64 0.9.2-1ubuntu0.1 [463 kB]
+E: Failed to fetch http://security.ubuntu.com/ubuntu/pool/main/t/tiff/libtiff5_4.3.0-6ubuntu0.14_amd64.deb  404  Not Found
+E: Unable to fetch some archives, maybe run apt-get update or try with --fix-missing?
+
+[apt-get upgrade error] exit status 100
+
+--- Patch run failed at 2026-11-26T10:26:09Z ---"""
+
+
+def test_apt_errors():
+    from app.patching import apt_errors
+    out = apt_errors(SHELL_404)
+    assert out.splitlines()[0].startswith("Err:1") and "404" in out and "Unable to fetch" in out
+    assert "Reading package" not in out
+    assert apt_errors("a\nb\n--- Patch run failed ---") == "a\nb"
+    assert apt_errors(None) == "" and len(apt_errors("E: " + "x" * 2000)) == 700
+
+
+def test_failed_is_retried_soon_then_cooldown():
+    def failed(attempts, ago_min):
+        return PatchState("h1", "web01", "r1", "failed", 1, NOW - ago_min * 60, attempts)
+    assert not should_patch(H, failed(1, 30), NOW, 24, False, retry_min=60, retries=1)
+    assert should_patch(H, failed(1, 61), NOW, 24, False, retry_min=60, retries=1)
+    assert not should_patch(H, failed(2, 61), NOW, 24, False, retry_min=60, retries=1)  # omförsök slut
+    assert should_patch(H, failed(2, 25 * 60), NOW, 24, False, retry_min=60, retries=1)
+    assert not should_patch(H, failed(1, 61), NOW, 24, False, retry_min=60, retries=0)
+    # bara "failed" försöks igen snart – inte timed_out/cancelled
+    to = PatchState("h1", "web01", "r1", "timed_out", 1, NOW - 61 * 60, 1)
+    assert not should_patch(H, to, NOW, 24, False, retry_min=60, retries=1)
+
+
+def test_store_migrates_attempts(tmp_path):
+    import sqlite3
+    db = str(tmp_path / "db")
+    c = sqlite3.connect(db)
+    c.execute("CREATE TABLE patch_state(host_id TEXT PRIMARY KEY, name TEXT, run_id TEXT, "
+              "status TEXT NOT NULL, message_id INTEGER, triggered_at REAL)")
+    c.execute("INSERT INTO patch_state VALUES('h1','web01','r1','failed',5,1.0)")
+    c.commit()
+    c.close()
+    s = Store(db)
+    assert s.get_patch("h1").attempts == 1
+    s.set_patch("h1", "web01", "r2", "queued", 6, attempts=2)
+    assert s.get_patch("h1").attempts == 2
+
+
+async def test_failed_run_shows_apt_errors_and_retries(tmp_path, monkeypatch):
+    from tests.test_poll import make_bot
+    bot = make_bot(tmp_path)
+    bot.cfg = bot.cfg.__class__(**{**bot.cfg.__dict__, "dry_run": False, "auto_patch": True})
+    edits, sent = [], []
+
+    async def edit(mid, text, color):
+        edits.append(text)
+    bot.edit_message = edit
+
+    class FakePatcher:
+        async def run(self, run_id):
+            return {"status": "failed", "error_message": "apt-get upgrade failed: exit status 100",
+                    "shell_output": SHELL_404}
+
+        async def trigger(self, host_id, immediate):
+            return {"patch_run_id": "r2"}
+    bot.patcher = FakePatcher()
+
+    class Ch:
+        async def send(self, embed):
+            sent.append(embed.title)
+            return type("M", (), {"id": 77})()
+
+    async def channel():
+        return Ch()
+    bot.channel = channel
+
+    bot.store.set_patch("h1", "web01", "r1", "running", 5, triggered_at=NOW)
+    await bot.check_patch_runs()
+    assert "404" in edits[0] and "Försöker igen" in edits[0] and edits[0].rstrip().count("```") == 2
+    ps = bot.store.get_patch("h1")
+    assert ps.status == "failed" and ps.attempts == 1
+    assert ps.triggered_at > NOW  # väntan räknas från misslyckandet, inte från start
+
+    # efter retry_min triggas ett nytt försök (försök 2)
+    assert not should_patch(H, ps, ps.triggered_at + 1800, 24, False, 60, 1)
+    assert should_patch(H, ps, ps.triggered_at + 3601, 24, False, 60, 1)
+    await bot.start_patch(H)
+    ps = bot.store.get_patch("h1")
+    assert ps.attempts == 2 and ps.status == "queued" and "försök 2" in sent[0]
+
+    # misslyckas försök 2 blir det cooldown
+    bot.store.set_patch_status("h1", "running")
+    await bot.check_patch_runs()
+    assert "Nästa försök" in edits[1] and "Försöker igen" not in edits[1]
+    ps = bot.store.get_patch("h1")
+    assert not should_patch(H, ps, ps.triggered_at + 7200, 24, False, 60, 1)
+
+
+async def test_long_error_message_keeps_apt_and_retry(tmp_path):
+    from tests.test_poll import make_bot
+    bot = make_bot(tmp_path)
+    edits = []
+
+    async def edit(mid, text, color):
+        edits.append(text)
+    bot.edit_message = edit
+
+    class P:
+        async def run(self, run_id):
+            return {"status": "failed", "error_message": "x" * 5000, "shell_output": "E: " + "y" * 5000}
+    bot.patcher = P()
+    bot.store.set_patch("h1", "web01", "r1", "running", 5)
+    await bot.check_patch_runs()
+    assert len(edits[0]) <= 1000 and edits[0].count("```") == 2 and "Försöker igen" in edits[0]

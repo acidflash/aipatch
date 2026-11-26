@@ -42,6 +42,9 @@ class Store:
                 host_id TEXT PRIMARY KEY, name TEXT, run_id TEXT, status TEXT NOT NULL,
                 message_id INTEGER, triggered_at REAL);
         """)
+        cols = {r["name"] for r in self.db.execute("PRAGMA table_info(patch_state)")}
+        if "attempts" not in cols:
+            self.db.execute("ALTER TABLE patch_state ADD COLUMN attempts INTEGER NOT NULL DEFAULT 1")
 
     def get(self, host_id: str) -> HostState | None:
         r = self.db.execute("SELECT * FROM host_state WHERE host_id=?", (host_id,)).fetchone()
@@ -106,7 +109,8 @@ class Store:
     # --- automatisk patchning ---
     @staticmethod
     def _ps(r) -> PatchState:
-        return PatchState(r["host_id"], r["name"], r["run_id"], r["status"], r["message_id"], r["triggered_at"])
+        return PatchState(r["host_id"], r["name"], r["run_id"], r["status"], r["message_id"], r["triggered_at"],
+                          r["attempts"])
 
     def get_patch(self, host_id: str) -> PatchState | None:
         r = self.db.execute("SELECT * FROM patch_state WHERE host_id=?", (host_id,)).fetchone()
@@ -117,17 +121,23 @@ class Store:
         return [self._ps(r) for r in self.db.execute(q, tuple(TERMINAL)).fetchall()]
 
     def set_patch(self, host_id: str, name: str, run_id: str | None, status: str,
-                  message_id: int | None = None, triggered_at: float | None = None):
+                  message_id: int | None = None, triggered_at: float | None = None, attempts: int = 1):
         self.db.execute("""
-            INSERT INTO patch_state(host_id,name,run_id,status,message_id,triggered_at)
-            VALUES(?,?,?,?,?,?)
+            INSERT INTO patch_state(host_id,name,run_id,status,message_id,triggered_at,attempts)
+            VALUES(?,?,?,?,?,?,?)
             ON CONFLICT(host_id) DO UPDATE SET name=excluded.name, run_id=excluded.run_id,
               status=excluded.status, message_id=excluded.message_id,
-              triggered_at=excluded.triggered_at
-        """, (host_id, name, run_id, status, message_id, triggered_at or time.time()))
+              triggered_at=excluded.triggered_at, attempts=excluded.attempts
+        """, (host_id, name, run_id, status, message_id, triggered_at or time.time(), attempts))
 
-    def set_patch_status(self, host_id: str, status: str):
-        self.db.execute("UPDATE patch_state SET status=? WHERE host_id=?", (status, host_id))
+    def set_patch_status(self, host_id: str, status: str, at: float | None = None):
+        """at: flytta triggered_at (t.ex. till när körningen misslyckades, så omförsök/cooldown
+        räknas därifrån och inte från när en köad körning startades)."""
+        if at is None:
+            self.db.execute("UPDATE patch_state SET status=? WHERE host_id=?", (status, host_id))
+        else:
+            self.db.execute("UPDATE patch_state SET status=?, triggered_at=? WHERE host_id=?",
+                            (status, at, host_id))
 
     def events(self, host_id: str, limit: int = 5) -> list[sqlite3.Row]:
         return self.db.execute("SELECT * FROM events WHERE host_id=? ORDER BY ts DESC, id DESC LIMIT ?",

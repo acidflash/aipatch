@@ -26,8 +26,10 @@ def ask_embed(host: Host, summary: str, reminder: bool = False, guest=None) -> d
     return e
 
 
-def patch_embed(host: Host, run_at: str, dry_run: bool = False) -> discord.Embed:
+def patch_embed(host: Host, run_at: str, dry_run: bool = False, attempt: int = 1) -> discord.Embed:
     title = ("🧪 [DRY_RUN] Skulle patcha " if dry_run else "🩹 Patchar ") + host.friendly_name
+    if attempt > 1:
+        title += f" (försök {attempt})"
     e = discord.Embed(title=cut(title, 256), color=discord.Color.blue())
     e.add_field(name="Uppdateringar", value=f"{host.updates_count} ({host.security_updates_count} säkerhet)",
                 inline=True)

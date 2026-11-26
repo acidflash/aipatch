@@ -9,6 +9,9 @@ Ingen SSH behövs – boten pratar bara med PatchMon, PDM, Discord och Ollama.
 via PatchMons egen patch-funktion (*Patch All*). Boten startar körningen, PatchMons patch-policy
 bestämmer när den körs, och Discord får ett meddelande som uppdateras när den är klar eller felar.
 Behöver hosten startas om efteråt tar det vanliga Approve/Decline-flödet över.
+Misslyckas körningen visas apt:s felrader (`E:`/`Err:` ur PatchMons utskrift) i meddelandet, och den
+försöks igen efter `AUTO_PATCH_RETRY_MIN` (standard 60 min, `AUTO_PATCH_RETRIES` gånger) – vanligt vid
+tillfälliga fel som 404 från en spegel mitt i synk eller dpkg-låset upptaget av unattended-upgrades.
 
 **Koppling host → gäst:** PatchMon-hostens `hostname` (även kortnamn av FQDN) eller `friendly_name`
 matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes, annars ingen knapp.

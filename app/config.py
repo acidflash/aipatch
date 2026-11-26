@@ -40,6 +40,8 @@ class Config:
     auto_patch_cooldown_hours: float = 24
     auto_patch_exclude: frozenset[str] = frozenset()
     cleanup_messages: bool = True
+    auto_patch_retry_min: float = 60
+    auto_patch_retries: int = 1
 
 
 
@@ -86,6 +88,8 @@ def load() -> Config:
         auto_patch_immediate=_bool(e.get("AUTO_PATCH_IMMEDIATE"), False),
         auto_patch_cooldown_hours=float(e.get("AUTO_PATCH_COOLDOWN_HOURS", 24)),
         cleanup_messages=_bool(e.get("CLEANUP_MESSAGES"), True),
+        auto_patch_retry_min=float(e.get("AUTO_PATCH_RETRY_MIN", 60)),
+        auto_patch_retries=int(e.get("AUTO_PATCH_RETRIES", 1)),
         auto_patch_exclude=frozenset(n.strip().lower() for n in e.get("AUTO_PATCH_EXCLUDE", "").split(",")
                                      if n.strip()),
     )
