@@ -13,6 +13,10 @@ Misslyckas körningen visas apt:s felrader (`E:`/`Err:` ur PatchMons utskrift) i
 försöks igen efter `AUTO_PATCH_RETRY_MIN` (standard 60 min, `AUTO_PATCH_RETRIES` gånger) – vanligt vid
 tillfälliga fel som 404 från en spegel mitt i synk eller dpkg-låset upptaget av unattended-upgrades.
 
+**Poll nere:** Når boten inte PatchMon/PDM loggas nätverksfel som en rad (ingen traceback). Har poll
+misslyckats i `POLL_ALERT_MIN` minuter (standard 60, 0 = av) skickas en varning i kanalen, som ändras
+till "fungerar igen" vid nästa lyckade poll. `/status` visar senaste felet.
+
 **Koppling host → gäst:** PatchMon-hostens `hostname` (även kortnamn av FQDN) eller `friendly_name`
 matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes, annars ingen knapp.
 Matchar namnen inte går hosten att koppla manuellt med `/link` (sparas i tabellen `host_link`).

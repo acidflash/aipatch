@@ -42,6 +42,7 @@ class Config:
     cleanup_messages: bool = True
     auto_patch_retry_min: float = 60
     auto_patch_retries: int = 1
+    poll_alert_min: float = 60
 
 
 
@@ -90,6 +91,7 @@ def load() -> Config:
         cleanup_messages=_bool(e.get("CLEANUP_MESSAGES"), True),
         auto_patch_retry_min=float(e.get("AUTO_PATCH_RETRY_MIN", 60)),
         auto_patch_retries=int(e.get("AUTO_PATCH_RETRIES", 1)),
+        poll_alert_min=float(e.get("POLL_ALERT_MIN", 60)),
         auto_patch_exclude=frozenset(n.strip().lower() for n in e.get("AUTO_PATCH_EXCLUDE", "").split(",")
                                      if n.strip()),
     )

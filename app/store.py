@@ -41,6 +41,7 @@ class Store:
             CREATE TABLE IF NOT EXISTS patch_state(
                 host_id TEXT PRIMARY KEY, name TEXT, run_id TEXT, status TEXT NOT NULL,
                 message_id INTEGER, triggered_at REAL);
+            CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
         """)
         cols = {r["name"] for r in self.db.execute("PRAGMA table_info(patch_state)")}
         if "attempts" not in cols:
@@ -158,3 +159,15 @@ class Store:
 
     def del_link(self, host_id: str) -> bool:
         return self.db.execute("DELETE FROM host_link WHERE host_id=?", (host_id,)).rowcount == 1
+
+    def get_meta(self, key: str) -> str | None:
+        r = self.db.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        return r["value"] if r else None
+
+    def set_meta(self, key: str, value) -> None:
+        """Spara ett enkelt värde; None tar bort nyckeln."""
+        if value is None:
+            self.db.execute("DELETE FROM meta WHERE key=?", (key,))
+        else:
+            self.db.execute("INSERT INTO meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                            (key, str(value)))

@@ -28,6 +28,17 @@ log = logging.getLogger("aipatch")
 discord.VoiceClient.warn_nacl = False
 
 
+def describe_error(e: Exception) -> str:
+    """Kort felbeskrivning. httpx-timeouts har tomt meddelande – lägg till URL:en."""
+    text = f"{type(e).__name__}: {e}" if str(e) else type(e).__name__
+    if isinstance(e, httpx.RequestError):
+        try:
+            text += f" ({e.request.method} {e.request.url})"
+        except RuntimeError:  # request saknas
+            pass
+    return text
+
+
 class Bot(discord.Client):
     def __init__(self, cfg: cfgmod.Config):
         super().__init__(intents=discord.Intents.default())
@@ -44,6 +55,12 @@ class Bot(discord.Client):
         self._tasks: set[asyncio.Task] = set()
         self.last_poll: float | None = None
         self.last_poll_error = ""
+        # avbrottsläget sparas i databasen så en omstart inte tappar varningen eller skapar en dubblett
+        since = self.store.get_meta("poll_fail_since")
+        msg_id = self.store.get_meta("outage_msg_id")
+        self.poll_fail_since: float | None = float(since) if since else None  # första fel i en obruten serie
+        self.poll_fails = int(self.store.get_meta("poll_fails") or 0)
+        self.outage_msg_id: int | None = int(msg_id) if msg_id else None  # varningen i kanalen
         self._poll_lock = asyncio.Lock()
         self.tree = app_commands.CommandTree(self)
         self._register_commands()
@@ -134,12 +151,79 @@ class Bot(discord.Client):
         async with self._poll_lock:
             try:
                 await self.poll_once()
-                self.last_poll_error = ""
             except Exception as e:
-                log.exception("Poll misslyckades")
-                self.last_poll_error = f"{type(e).__name__}: {e}"
+                self.last_poll_error = describe_error(e)
+                self.poll_fails += 1
+                if self.poll_fail_since is None:
+                    self.poll_fail_since = time.time()
+                if isinstance(e, httpx.TransportError):
+                    # nätverksfel (timeout, nekad anslutning, DNS) – en rad räcker, ingen traceback
+                    log.warning("Poll misslyckades (%d i rad): %s", self.poll_fails, self.last_poll_error)
+                else:
+                    log.exception("Poll misslyckades (%d i rad)", self.poll_fails)
+                self._save_outage()
+                await self._safe(self.maybe_alert_outage())
+            else:
+                await self._safe(self.clear_outage())
             self.last_poll = time.time()
         return True
+
+    async def maybe_alert_outage(self):
+        """Varna i kanalen en gång när poll misslyckats i minst POLL_ALERT_MIN minuter."""
+        if (self.outage_msg_id is not None or self.poll_fail_since is None
+                or self.cfg.poll_alert_min <= 0
+                or time.time() - self.poll_fail_since < self.cfg.poll_alert_min * 60):
+            return
+        embed = discord.Embed(
+            title="⚠️ Poll misslyckas",
+            description=(f"Ingen lyckad poll sedan {ts(self.poll_fail_since)} "
+                         f"({self.poll_fails} försök i rad). Inga omstartsfrågor eller patchningar "
+                         f"görs förrän det fungerar igen.\n\nSenaste fel: `{cut(self.last_poll_error, 900)}`"),
+            color=discord.Color.red())
+        try:
+            msg = await (await self.channel()).send(embed=embed)
+            self.outage_msg_id = msg.id
+            self._save_outage()
+            log.warning("Skickade varning om misslyckad poll till kanalen")
+        except Exception as e:  # Discord kan också vara nere – försök igen nästa varv
+            log.warning("Kunde inte skicka varning om misslyckad poll: %s", e)
+
+    async def clear_outage(self):
+        if self.poll_fail_since is not None:
+            log.info("Poll fungerar igen efter %d misslyckade försök", self.poll_fails)
+        self.last_poll_error = ""
+        self.poll_fail_since = None
+        self.poll_fails = 0
+        # varnings-id:t behålls tills redigeringen lyckats, så den försöks igen nästa varv
+        if self.outage_msg_id is not None and await self._mark_recovered(self.outage_msg_id):
+            self.outage_msg_id = None
+        self._save_outage()
+
+    async def _mark_recovered(self, message_id: int) -> bool:
+        try:
+            msg = await (await self.channel()).fetch_message(message_id)
+            await msg.edit(embed=status_embed(msg.embeds[0] if msg.embeds else None,
+                                              f"✅ Poll fungerar igen ({ts(time.time())})",
+                                              discord.Color.green()))
+            return True
+        except discord.NotFound:
+            return True  # redan borta – inget att uppdatera
+        except Exception as e:
+            log.warning("Kunde inte markera pollvarningen som löst, försöker igen nästa varv: %s", e)
+            return False
+
+    def _save_outage(self):
+        self.store.set_meta("poll_fail_since", self.poll_fail_since)
+        self.store.set_meta("poll_fails", self.poll_fails or None)
+        self.store.set_meta("outage_msg_id", self.outage_msg_id)
+
+    @staticmethod
+    async def _safe(coro):
+        """Varning/återställning får aldrig stoppa poll-loopen."""
+        try:
+            await coro
+        except Exception:
+            log.exception("Fel vid hantering av pollvarning")
 
     async def poll_once(self):
         hosts = await self.pm.hosts()
@@ -616,6 +700,7 @@ class Bot(discord.Client):
         """Meddelanden som fortfarande är aktuella: öppna omstartsärenden + senaste patch per host."""
         ids = {s.message_id for s in self.store.all_active()}
         ids |= {p.message_id for p in self.store.all_patches()}
+        ids.add(self.outage_msg_id)
         return {i for i in ids if i}
 
     async def cleanup_channel(self) -> int:
