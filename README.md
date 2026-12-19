@@ -66,7 +66,42 @@ channel. The `events` table keeps the history. Set `false` to mark messages with
 
 The `patch_state` table tracks patch jobs. The `events` table in `data/aipatch.db` stores the history.
 
-## Setup
+## Prerequisites
+- **A Linux host with Docker Engine and the Docker Compose plugin** (`docker compose`). The bot runs as a
+  single small container; no other local dependencies are needed. Python 3.12 is only needed to run the
+  tests outside Docker.
+- **[PatchMon](https://github.com/PatchMon/PatchMon)** with agents installed on the hosts to monitor, and an
+  integration API token with the `host:get` scope. For auto-patching: a PatchMon user account without 2FA
+  with *View Hosts* + *Manage Patching*.
+- **Proxmox Datacenter Manager (PDM)** with your
+  Proxmox VE remotes added, and an API token with **Resource.Audit + Resource.Manage** on `/resource`.
+  The hosts must run as VMs or LXC containers on those remotes – bare-metal hosts are reported but cannot be rebooted.
+- **A Discord server** where you can add a bot, and a private channel for it.
+- **Ollama (optional)** with a model pulled (default `gemma4:12b-it-qat`) for AI summaries. Without it the
+  bot still works; requests just lack the summary.
+- **Network access** from the Docker host to PatchMon, PDM (port 8443), Ollama (port 11434) and outbound
+  HTTPS to Discord. No inbound ports and no SSH to the hosts are required.
+
+## Installation
+
+### Quick start
+```bash
+git clone https://github.com/acidflash/aipatch.git
+cd aipatch
+cp .env.example .env && chmod 600 .env   # fill in the values from steps 1–4 below
+mkdir -p data secrets
+sed -i "s/^PUID=.*/PUID=$(id -u)/; s/^PGID=.*/PGID=$(id -g)/" .env   # run the container as your user
+docker compose up -d --build
+docker compose logs -f
+```
+Keep `DRY_RUN=true` (the default) for the first run. The log should show `Started.` followed by
+`N hosts in PatchMon, M guests in PDM`, and the slash commands should appear in Discord. When the
+requests in the channel look right, set `DRY_RUN=false` and run `docker compose up -d`.
+
+**Updating:** `git pull && docker compose up -d --build`. The database in `./data` is kept; back up
+`data/aipatch.db` first if you want to be able to roll back.
+
+The steps below explain where each value in `.env` comes from.
 
 ### 1. PatchMon token
 PatchMon → **Settings → Integrations → Auto-Enrollment & API** → create a token with the `host:get` scope.
@@ -113,14 +148,8 @@ For the macOS app, run `launchctl setenv OLLAMA_HOST 0.0.0.0` and restart Ollama
 with `curl http://<mac-ip>:11434/api/tags`. Set `OLLAMA_URL` and `OLLAMA_MODEL` in `.env`.
 
 ### 5. Start the bot
-```bash
-cp .env.example .env            # fill in the values
-mkdir -p data
-echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env   # run the container as your user
-docker compose up -d --build
-docker compose logs -f
-```
-Start with `DRY_RUN=true` (the bot signs in and reads boot_id without rebooting). Set it to `false` when everything looks right.
+Run the commands in [Quick start](#quick-start). Start with `DRY_RUN=true` (the bot reads PatchMon and PDM and
+posts requests, but logs "would reboot" instead of rebooting and only posts what it would patch). Set it to `false` when everything looks right.
 
 ## Test
 ```bash
