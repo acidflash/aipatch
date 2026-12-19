@@ -22,11 +22,11 @@ async def test_summarizer_ollama_and_fallback(monkeypatch):
 
     def handler(req):
         assert req.url.path == "/api/chat"
-        return httpx.Response(200, json={"message": {"role": "assistant", "content": " Ny kärna. "}})
+        return httpx.Response(200, json={"message": {"role": "assistant", "content": " New kernel. "}})
     s = Summarizer("http://ollama:11434", "gemma3:12b")
     s.client = httpx.AsyncClient(base_url="http://ollama:11434", transport=httpx.MockTransport(handler))
-    assert await s.summarize(h, {}) == "Ny kärna."
+    assert await s.summarize(h, {}) == "New kernel."
 
     s.client = httpx.AsyncClient(base_url="http://x", transport=httpx.MockTransport(lambda r: httpx.Response(500)))
-    assert "3 säkerhetsuppdateringar" in await s.summarize(h, {"reboot_reason": "Kernel"})
-    assert "3 säkerhetsuppdateringar" in await Summarizer("", "m").summarize(h, {})
+    assert "3 security updates" in await s.summarize(h, {"reboot_reason": "Kernel"})
+    assert "3 security updates" in await Summarizer("", "m").summarize(h, {})

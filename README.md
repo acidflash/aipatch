@@ -1,126 +1,126 @@
 # aipatch
 
-Discord-bot som läser PatchMon, frågar om omstart (Approve/Decline) när en burk har `needs_reboot`,
-startar om via Proxmox Datacenter Manager (PDM) vid Approve och påminner igen efter `REMIND_HOURS` vid Decline.
-En lokal LLM via Ollama skriver en kort motivering/riskbedömning i frågan.
-Ingen SSH behövs – boten pratar bara med PatchMon, PDM, Discord och Ollama.
+This Discord bot checks PatchMon and asks you to Approve or Decline a reboot when a host has `needs_reboot`.
+Approve reboots the host via Proxmox Datacenter Manager (PDM). Decline schedules a reminder after `REMIND_HOURS`.
+A local LLM running through Ollama adds a brief explanation and risk assessment to the request.
+No SSH is required – the bot only talks to PatchMon, PDM, Discord and Ollama.
 
-**Automatisk patchning (valfritt, `AUTO_PATCH=true`):** hosts med väntande uppdateringar patchas
-via PatchMons egen patch-funktion (*Patch All*). Boten startar körningen, PatchMons patch-policy
-bestämmer när den körs, och Discord får ett meddelande som uppdateras när den är klar eller felar.
-Behöver hosten startas om efteråt tar det vanliga Approve/Decline-flödet över.
-Misslyckas körningen visas apt:s felrader (`E:`/`Err:` ur PatchMons utskrift) i meddelandet, och den
-försöks igen efter `AUTO_PATCH_RETRY_MIN` (standard 60 min, `AUTO_PATCH_RETRIES` gånger) – vanligt vid
-tillfälliga fel som 404 från en spegel mitt i synk eller dpkg-låset upptaget av unattended-upgrades.
+**Automatic patching (optional, `AUTO_PATCH=true`)** uses PatchMon’s *Patch All* feature for hosts with pending updates.
+The bot submits the job, PatchMon’s patch policy determines when it runs, and the bot posts a Discord
+message that it updates when the job succeeds or fails. If the host needs a reboot afterward, the usual
+Approve/Decline process takes over.
+If a job fails, the message shows apt errors (`E:`/`Err:` lines from PatchMon’s output). The bot retries
+after `AUTO_PATCH_RETRY_MIN` (default 60 minutes), up to `AUTO_PATCH_RETRIES` times. This helps with
+temporary errors such as a 404 during a mirror sync or unattended-upgrades holding the dpkg lock.
 
-**Poll nere:** Når boten inte PatchMon/PDM loggas nätverksfel som en rad (ingen traceback). Har poll
-misslyckats i `POLL_ALERT_MIN` minuter (standard 60, 0 = av) skickas en varning i kanalen, som ändras
-till "fungerar igen" vid nästa lyckade poll. `/status` visar senaste felet.
+**Polling failures** – If the bot cannot reach PatchMon or PDM, it logs each network error on one line
+without a traceback. After `POLL_ALERT_MIN` minutes of consecutive failures (default 60, 0 = off), it posts
+a channel alert and marks it as resolved on the next successful poll. `/status` shows the latest error.
 
-**Koppling host → gäst:** PatchMon-hostens `hostname` (även kortnamn av FQDN) eller `friendly_name`
-matchas mot VM/LXC-namnet i PDM. Matchningen måste vara unik över alla remotes, annars ingen knapp.
-Matchar namnen inte går hosten att koppla manuellt med `/link` (sparas i tabellen `host_link`).
+**Host → guest mapping** – The bot matches the PatchMon host’s `hostname` (including the short form of an FQDN)
+or `friendly_name` against VM/LXC names in PDM. Buttons appear only for a unique match across all remotes.
+If the names differ, link the host manually with `/link` (stored in the `host_link` table).
 
-**Omstart:** PDM har ingen reboot-endpoint, så det görs som `shutdown` (ACPI) → vänta `stopped` →
-`start` → vänta `running`. Start försöks 3 gånger; misslyckas den larmar boten att gästen är avstängd.
+**Reboots** – PDM has no reboot endpoint, so the bot runs `shutdown` (ACPI) → waits for `stopped` →
+runs `start` → waits for `running`. If all 3 start attempts fail, the bot warns that the guest is off.
 
-**Säkerhetskontroller före omstart:** gästen måste vara `running`, och har den statisk IP i
-Proxmox-config (`ipconfigN` för cloud-init, `netN` för LXC) måste den matcha PatchMons IP.
-Med DHCP går IP:n inte att se via PDM – då gäller bara namnmatchningen.
+**Pre-reboot checks** – The guest must be `running`. Any static IP in the Proxmox configuration
+(`ipconfigN` for cloud-init, `netN` for LXC) must match the IP in PatchMon.
+With DHCP, PDM cannot show the IP, so the bot relies on the name match alone.
 
-## Kommandon
-Skriv i bot-kanalen (svaret syns bara för dig):
-- `/status` – översikt: senaste poll, DRY_RUN/AUTO_PATCH, antal hosts/omstarter/uppdateringar,
-  PDM-remotes som inte svarar, väntande frågor, nekade (med påminnelsetid), pågående omstarter och patchningar.
-- `/status host:<namn>` – detaljer för en host (autocomplete): uppdateringar, Proxmox-gäst, state och historik.
-- `/reboots` – hosts som behöver startas om: var frågan står (väntar, nekad + påminnelse, startar om,
-  ej frågad än) och vilken VM/LXC som startas om, eller om det måste göras manuellt.
-- `/link host:<host> guest:<VM/LXC>` – koppla en host till rätt gäst när namnen inte matchar (båda med
-  autocomplete). Kopplingen vinner över namnmatchning. `/unlink host:<host>` tar bort den.
-  En gäst kan bara höra till en host. Väntar en fråga när kopplingen ändras ersätts den med en ny med rätt mål.
-- `/reboot host:<host>` – skicka omstartsfrågan (Approve/Decline) igen direkt, även om den är nekad och
-  påminnelsen ligger längre fram. Utan host: alla som behöver omstart, har en VM/LXC och saknar öppen fråga.
-  Startar aldrig om själv – Approve krävs. `/link` skickar frågan direkt om hosten behöver omstart.
-- `/cleanup` – raderar botens gamla meddelanden i kanalen som inte längre är aktuella (lösta hosts,
-  ersatta frågor). Kvar blir öppna omstartsfrågor/statusar och senaste patch-meddelandet per host.
-- `/poll` – läser PatchMon och PDM direkt i stället för att vänta på nästa intervall (frågor/patchningar
-  skickas som vanligt). Nästa schemalagda poll räknas från den manuella. Krockar aldrig med en pågående poll.
+## Commands
+Run these in the bot channel. Only you can see the reply.
+- `/status` – Show the last poll, DRY_RUN/AUTO_PATCH, host/reboot/update counts, unresponsive PDM remotes,
+  pending requests, declined requests with reminder times, and reboots and patch jobs in progress.
+- `/status host:<name>` – Show updates, Proxmox guest, state and history for one host (autocomplete).
+- `/reboots` – List hosts that need a reboot, each request’s status (pending, declined with reminder,
+  rebooting or no request yet), and the target VM/LXC or whether a manual reboot is required.
+- `/link host:<host> guest:<VM/LXC>` – Link a host to a guest when names differ (both support autocomplete).
+  This overrides name matching. `/unlink host:<host>` removes the link. A guest can belong to only one host.
+  Changing the link replaces any pending request with one targeting the correct guest.
+- `/reboot host:<host>` – Resend the reboot request (Approve/Decline) immediately, even after a decline
+  with a reminder scheduled for later. Omit the host to ask about all hosts that need a reboot, have a VM/LXC
+  and have no open request. Reboots always require approval. `/link` asks immediately if a reboot is needed.
+- `/cleanup` – Delete outdated bot messages (resolved hosts and superseded requests). Keep open reboot
+  requests and statuses and the latest patch message for each host.
+- `/poll` – Check PatchMon and PDM immediately, sending requests and starting patch jobs as usual.
+  The next interval starts from the manual poll. Polls never overlap.
 
-Kommandona registreras i servern där `DISCORD_CHANNEL_ID` ligger när boten startar. Bot-inbjudningar
-med scope `bot` ger rätt behörighet. Syns kommandona inte, bjud in boten igen med scopes
-`bot` + `applications.commands`. Kommandona fungerar bara i bot-kanalen.
+At startup, the bot registers commands on the server containing `DISCORD_CHANNEL_ID`. Inviting the bot
+with the `bot` scope grants the required permissions. If commands are missing, invite it again with
+`bot` + `applications.commands`. Commands only work in the bot channel.
 
-**Städning (`CLEANUP_MESSAGES=true`, standard):** när PatchMon slutar flagga en host raderas dess
-meddelande, och när en påminnelse skickas raderas den gamla frågan. Kanalen visar då bara det som
-återstår. Historiken finns kvar i tabellen `events`. `false` = meddelanden markeras ✅ i stället.
+**Cleanup (`CLEANUP_MESSAGES=true`, default)** – The bot deletes a host’s message when PatchMon stops
+flagging it and removes the old request when sending a reminder. Only outstanding items remain in the
+channel. The `events` table keeps the history. Set `false` to mark messages with ✅ instead.
 
-## Flöde
-| State | Betyder |
+## Workflow
+| State | Meaning |
 |---|---|
-| `pending` | Fråga skickad, väntar på knapp |
-| `declined` | Nekad – ny fråga när påminnelsetiden passerat |
-| `rebooting` | Omstart pågår (shutdown → start via PDM) |
-| `rebooted` | Klar – om PatchMon fortfarande flaggar efter `POST_REBOOT_GRACE_HOURS` frågar den igen |
-| `unmanaged` | Ingen unik VM/LXC i PDM med samma namn – bara info, ingen knapp |
-| `resolved` | PatchMon flaggar inte längre |
+| `pending` | Request sent, waiting for a button click |
+| `declined` | Declined – the bot asks again when the reminder is due |
+| `rebooting` | Reboot in progress (shutdown → start via PDM) |
+| `rebooted` | Complete – the bot asks again if PatchMon still flags the host after `POST_REBOOT_GRACE_HOURS` |
+| `unmanaged` | No unique VM/LXC name match in PDM – information only, no buttons |
+| `resolved` | PatchMon no longer flags the host |
 
-Patchkörningar spåras i tabellen `patch_state`. Historik finns i tabellen `events` i `data/aipatch.db`.
+The `patch_state` table tracks patch jobs. The `events` table in `data/aipatch.db` stores the history.
 
 ## Setup
 
-### 1. PatchMon-token
-PatchMon → **Settings → Integrations → Auto-Enrollment & API** → ny token med scope `host:get`.
-Spara key + secret (secret visas bara en gång) i `.env`.
+### 1. PatchMon token
+PatchMon → **Settings → Integrations → Auto-Enrollment & API** → create a token with the `host:get` scope.
+Save the key and secret in `.env`. The secret appears only once.
 
-### 1b. Auto-patch (valfritt)
-Patch-API:t i PatchMon kräver inloggad användare – integrations-token räcker inte.
-1. PatchMon → **Settings → Users** → ny användare, t.ex. `aipatch`, **utan 2FA**, med en roll som har
+### 1b. Auto-patch (optional)
+PatchMon’s patch API requires a signed-in user. An integration token alone is insufficient.
+1. PatchMon → **Settings → Users** → create a user such as `aipatch`, **without 2FA**, with a role granting
    *View Hosts* + *Manage Patching*.
-2. PatchMon → **Patching → Policies**: välj när körningar ska ske (Immediate / Delayed / Fixed time,
-   t.ex. 03:00) och tilldela hosts/grupper. Utan policy körs det direkt.
-3. Sätt `AUTO_PATCH=true`, `PATCHMON_USERNAME`, `PATCHMON_PASSWORD` i `.env`. `AUTO_PATCH_EXCLUDE`
-   för hosts som aldrig ska patchas automatiskt.
+2. PatchMon → **Patching → Policies** → choose a schedule (Immediate / Delayed / Fixed time,
+   e.g. 03:00) and assign hosts/groups. Jobs run immediately without a policy.
+3. Set `AUTO_PATCH=true`, `PATCHMON_USERNAME` and `PATCHMON_PASSWORD` in `.env`. Use `AUTO_PATCH_EXCLUDE`
+   for hosts that should never be patched automatically.
 
-Med `DRY_RUN=true` postas bara "skulle patcha" i Discord.
+With `DRY_RUN=true`, the bot only posts what it would patch in Discord.
 
-### 2. Discord-bot
+### 2. Discord bot
 1. https://discord.com/developers/applications → **New Application** → **Bot** → **Reset Token** → `DISCORD_TOKEN`.
-2. Inga privilegierade intents behövs.
-3. **OAuth2 → URL Generator**: scope `bot`, rättigheter *View Channel, Send Messages, Embed Links, Read Message History*. Öppna länken och bjud in boten.
-4. Discord → Inställningar → Avancerat → **Utvecklarläge**. Högerklicka kanalen → *Kopiera kanal-ID* → `DISCORD_CHANNEL_ID`.
-5. Alla som ser kanalen kan trycka Approve/Decline – håll kanalen privat.
+2. No privileged intents are required.
+3. **OAuth2 → URL Generator** → select the `bot` scope and *View Channel, Send Messages, Embed Links, Read Message History* permissions. Open the link and invite the bot.
+4. Discord → Settings → Advanced → **Developer Mode**. Right-click the channel → *Copy Channel ID* → `DISCORD_CHANNEL_ID`.
+5. Anyone who can see the channel can click Approve/Decline – keep it private.
 
 ### 3. Proxmox Datacenter Manager
-1. PDM → **Access Control → API Token** → ny token, t.ex. `aipatch@pdm!bot`.
-2. Ge token behörighet **Resource.Audit + Resource.Manage** på `/resource` (eller per remote).
-   Tokens har inga rättigheter från början.
-3. Fyll i `PDM_URL` (t.ex. `https://pdm.lan:8443`), `PDM_TOKEN_ID`, `PDM_TOKEN_SECRET` i `.env`.
-4. Självsignerat cert: `echo | openssl s_client -connect <pdm>:8443 | openssl x509 > secrets/pdm-ca.pem`, sätt `PDM_CA_FILE=/secrets/pdm-ca.pem`.
-   Certet gäller bara PDM:s namn – finns det inte i DNS, sätt `PDM_HOSTNAME` + `PDM_IP` så mappas det i containern
-   (eller `PDM_VERIFY_TLS=false` om du accepterar risken).
-5. Döp VM/LXC i Proxmox likadant som hosten i PatchMon.
-6. Sätt `EXCLUDE_HOSTS` till burken boten kör på (om den är en gäst). PDM själv undantas automatiskt –
-   en avstängd PDM eller bot kan inte starta sig igen.
+1. PDM → **Access Control → API Token** → create a token such as `aipatch@pdm!bot`.
+2. Grant the token **Resource.Audit + Resource.Manage** on `/resource` (or per remote).
+   Tokens have no permissions by default.
+3. Set `PDM_URL` (e.g. `https://pdm.lan:8443`), `PDM_TOKEN_ID` and `PDM_TOKEN_SECRET` in `.env`.
+4. For a self-signed certificate, run `echo | openssl s_client -connect <pdm>:8443 | openssl x509 > secrets/pdm-ca.pem` and set `PDM_CA_FILE=/secrets/pdm-ca.pem`.
+   The certificate only covers the PDM hostname. If DNS cannot resolve it, set `PDM_HOSTNAME` + `PDM_IP` to map it inside the container
+   (or set `PDM_VERIFY_TLS=false` if you accept the risk).
+5. Give the Proxmox VM/LXC the same name as the PatchMon host.
+6. Add the bot host to `EXCLUDE_HOSTS` if it is a guest. The bot automatically excludes PDM –
+   neither PDM nor the bot can start itself after shutting down.
 
-Test av token:
+Test the token
 ```bash
 curl -s -H "Authorization: PDMAPIToken=aipatch@pdm!bot:<secret>" https://pdm.lan:8443/api2/json/resources/list | head -c 300
 ```
 
 ### 4. Ollama
-På Ollama-servern (t.ex. Mac mini): `ollama pull gemma4:12b-it-qat` och se till att den lyssnar på nätet –
-macOS-appen: `launchctl setenv OLLAMA_HOST 0.0.0.0` och starta om Ollama. Testa från den här burken:
-`curl http://<mac-ip>:11434/api/tags`. Sätt `OLLAMA_URL` och `OLLAMA_MODEL` i `.env`.
+On the Ollama server (e.g. a Mac mini), run `ollama pull gemma4:12b-it-qat` and enable network access.
+For the macOS app, run `launchctl setenv OLLAMA_HOST 0.0.0.0` and restart Ollama. Test from the bot host
+with `curl http://<mac-ip>:11434/api/tags`. Set `OLLAMA_URL` and `OLLAMA_MODEL` in `.env`.
 
-### 5. Starta
+### 5. Start the bot
 ```bash
-cp .env.example .env            # fyll i
+cp .env.example .env            # fill in the values
 mkdir -p data
-echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env   # containern kör som du
+echo "PUID=$(id -u)" >> .env && echo "PGID=$(id -g)" >> .env   # run the container as your user
 docker compose up -d --build
 docker compose logs -f
 ```
-Börja med `DRY_RUN=true` (loggar in, läser boot_id, men startar inte om). Sätt `false` när allt ser rätt ut.
+Start with `DRY_RUN=true` (the bot signs in and reads boot_id without rebooting). Set it to `false` when everything looks right.
 
 ## Test
 ```bash

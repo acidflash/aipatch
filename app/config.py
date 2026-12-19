@@ -10,7 +10,7 @@ def _bool(v: str | None, default: bool) -> bool:
         return True
     if s in ("0", "false", "no", "off"):
         return False
-    raise ValueError(f"Ogiltigt booleskt värde: {v!r}")
+    raise ValueError(f"Invalid boolean value: {v!r}")
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ class Config:
 
 
 def exclude_set(raw: str, pdm_url: str, pdm_hostname: str) -> frozenset[str]:
-    """Hosts som aldrig får stängas av: EXCLUDE_HOSTS + PDM själv (kan inte starta sig igen)."""
+    """Never shut down hosts in EXCLUDE_HOSTS or PDM itself (it cannot restart itself)."""
     from urllib.parse import urlparse
     names = {n.strip().lower() for n in raw.split(",") if n.strip()}
     for h in (urlparse(pdm_url).hostname or "", pdm_hostname):
@@ -62,7 +62,7 @@ def load() -> Config:
     e = os.environ
     auto_patch = _bool(e.get("AUTO_PATCH"), False)
     if auto_patch and not (e.get("PATCHMON_USERNAME") and e.get("PATCHMON_PASSWORD")):
-        raise ValueError("AUTO_PATCH=true kräver PATCHMON_USERNAME och PATCHMON_PASSWORD")
+        raise ValueError("AUTO_PATCH=true requires PATCHMON_USERNAME and PATCHMON_PASSWORD")
     return Config(
         patchmon_url=e["PATCHMON_URL"].rstrip("/"),
         patchmon_key=e["PATCHMON_TOKEN_KEY"],
@@ -74,7 +74,7 @@ def load() -> Config:
         pdm_url=e["PDM_URL"],
         pdm_token_id=e["PDM_TOKEN_ID"],
         pdm_token_secret=e["PDM_TOKEN_SECRET"],
-        # PDM_CA_FILE (sökväg i containern) vinner över PDM_VERIFY_TLS
+        # PDM_CA_FILE (path inside the container) takes precedence over PDM_VERIFY_TLS
         pdm_verify=e.get("PDM_CA_FILE") or _bool(e.get("PDM_VERIFY_TLS"), True),
         exclude_hosts=exclude_set(e.get("EXCLUDE_HOSTS", ""), e["PDM_URL"], e.get("PDM_HOSTNAME", "")),
         poll_interval_min=float(e.get("POLL_INTERVAL_MIN", 15)),

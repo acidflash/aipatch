@@ -19,22 +19,22 @@ def test_overview_counts_and_states():
     e = overview_embed(hosts=hosts, guests=5, remote_errors=["pve2"], states=states, patches=patches,
                        last_poll=1_700_000_000, last_error="", next_poll=None, dry_run=True, auto_patch=False)
     f = fields(e)
-    assert "3 hosts" in f["PatchMon"] and "1 behöver omstart" in f["PatchMon"]
-    assert "2 har uppdateringar (1 säkerhet)" in f["PatchMon"]
+    assert "3 hosts" in f["PatchMon"] and "Reboots needed: 1" in f["PatchMon"]
+    assert "Hosts with updates: 2 (1 security)" in f["PatchMon"]
     assert "pve2" in f["PDM"]
-    assert f["⏳ Väntar på svar (1)"] == "a"
-    assert "påminner <t:1700000000:f>" in f["❌ Nekad (1)"]
-    assert "b (running)" in f["🩹 Patchning pågår (1)"]
-    assert "DRY_RUN=på" in e.description
+    assert f["⏳ Awaiting response (1)"] == "a"
+    assert "reminder <t:1700000000:f>" in f["❌ Declined (1)"]
+    assert "b (running)" in f["🩹 Patching in progress (1)"]
+    assert "DRY_RUN=on" in e.description
 
 
 def test_overview_idle_and_error():
     e = overview_embed(hosts=[], guests=0, remote_errors=[], states=[], patches=[], last_poll=None,
                        last_error="", next_poll=None, dry_run=False, auto_patch=True)
-    assert "Läge" in fields(e) and "aldrig" in e.description
+    assert "Status" in fields(e) and "never" in e.description
     e = overview_embed(hosts=[], guests=0, remote_errors=[], states=[], patches=[], last_poll=1.0,
                        last_error="ConnectError: boom", next_poll=None, dry_run=False, auto_patch=True)
-    assert "boom" in fields(e)["⚠️ Senaste poll misslyckades"]
+    assert "boom" in fields(e)["⚠️ Last poll failed"]
 
 
 def test_host_embed_with_history(tmp_path):
@@ -44,10 +44,10 @@ def test_host_embed_with_history(tmp_path):
     s.upsert("a", "a", "declined", 1, 1_700_000_000)
     e = host_embed(host("a", True), s.get("a"), None, None, False, s.events("a"))
     f = fields(e)
-    assert f["Behöver omstart"] == "Ja"
-    assert "Ingen unik" in f["Proxmox"]
-    assert f["Historik"].splitlines()[0].endswith("declined (jonas)")
-    assert "❌ Nekad" in f["Omstart"]
+    assert f["Needs reboot"] == "Yes"
+    assert "No unique" in f["Proxmox"]
+    assert f["History"].splitlines()[0].endswith("declined (jonas)")
+    assert "❌ Declined" in f["Reboot"]
 
 
 def test_overview_stays_under_discord_limit():
@@ -67,18 +67,18 @@ def test_reboots_embed():
             (host("a", True), None, None, False),
             (host("c", True), None, None, True)]
     e = reboots_embed(rows, 1_700_000_000)
-    assert e.title == "🔁 Behöver omstart (3)"
+    assert e.title == "🔁 Needs reboot (3)"
     d = e.description
     assert d.index("**a**") < d.index("**b**") < d.index("**c**")
-    assert "Ej frågad än" in d and "/link" in d
-    assert "❌ Nekad – <t:1700000000:f>" in d and "VM 101" in d
-    assert "undantagen" in d
+    assert "No request yet" in d and "/link" in d
+    assert "❌ Declined – <t:1700000000:f>" in d and "VM 101" in d
+    assert "excluded" in d
 
 
 def test_reboots_embed_empty_and_many():
     from app.discord_ui import reboots_embed
-    assert "Ingen host" in reboots_embed([], 1.0).description
-    assert "Ingen poll" in reboots_embed([], None).description
+    assert "No hosts" in reboots_embed([], 1.0).description
+    assert "No poll" in reboots_embed([], None).description
     many = [(host(f"h{i:03}" + "x" * 50, True), None, None, False) for i in range(200)]
     e = reboots_embed(many, 1.0)
-    assert len(e.description) <= 4096 and "till" in e.description
+    assert len(e.description) <= 4096 and "more" in e.description

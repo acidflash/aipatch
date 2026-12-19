@@ -1,4 +1,4 @@
-"""Ren beslutslogik (testbar utan Discord/PatchMon)."""
+"""Pure decision logic (testable without Discord or PatchMon)."""
 from .store import HostState
 
 ASK = "ask"

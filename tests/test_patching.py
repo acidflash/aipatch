@@ -20,8 +20,8 @@ def ps(status, ago_h=0.0):
 def test_should_patch():
     assert should_patch(H, None, NOW, 24, False)
     assert not should_patch(H0, None, NOW, 24, False)
-    assert not should_patch(H, None, NOW, 24, True)  # undantagen
-    assert not should_patch(H, ps("running", 48), NOW, 24, False)  # pågår
+    assert not should_patch(H, None, NOW, 24, True)  # excluded
+    assert not should_patch(H, ps("running", 48), NOW, 24, False)  # in progress
     assert not should_patch(H, ps("completed", 1), NOW, 24, False)  # cooldown
     assert should_patch(H, ps("failed", 25), NOW, 24, False)
 
@@ -119,10 +119,10 @@ def test_failed_is_retried_soon_then_cooldown():
         return PatchState("h1", "web01", "r1", "failed", 1, NOW - ago_min * 60, attempts)
     assert not should_patch(H, failed(1, 30), NOW, 24, False, retry_min=60, retries=1)
     assert should_patch(H, failed(1, 61), NOW, 24, False, retry_min=60, retries=1)
-    assert not should_patch(H, failed(2, 61), NOW, 24, False, retry_min=60, retries=1)  # omförsök slut
+    assert not should_patch(H, failed(2, 61), NOW, 24, False, retry_min=60, retries=1)  # out of retries
     assert should_patch(H, failed(2, 25 * 60), NOW, 24, False, retry_min=60, retries=1)
     assert not should_patch(H, failed(1, 61), NOW, 24, False, retry_min=60, retries=0)
-    # bara "failed" försöks igen snart – inte timed_out/cancelled
+    # only "failed" gets an early retry – timed_out/cancelled do not
     to = PatchState("h1", "web01", "r1", "timed_out", 1, NOW - 61 * 60, 1)
     assert not should_patch(H, to, NOW, 24, False, retry_min=60, retries=1)
 
@@ -172,22 +172,22 @@ async def test_failed_run_shows_apt_errors_and_retries(tmp_path, monkeypatch):
 
     bot.store.set_patch("h1", "web01", "r1", "running", 5, triggered_at=NOW)
     await bot.check_patch_runs()
-    assert "404" in edits[0] and "Försöker igen" in edits[0] and edits[0].rstrip().count("```") == 2
+    assert "404" in edits[0] and "Retrying" in edits[0] and edits[0].rstrip().count("```") == 2
     ps = bot.store.get_patch("h1")
     assert ps.status == "failed" and ps.attempts == 1
-    assert ps.triggered_at > NOW  # väntan räknas från misslyckandet, inte från start
+    assert ps.triggered_at > NOW  # the delay starts when the attempt fails
 
-    # efter retry_min triggas ett nytt försök (försök 2)
+    # retry after retry_min (attempt 2)
     assert not should_patch(H, ps, ps.triggered_at + 1800, 24, False, 60, 1)
     assert should_patch(H, ps, ps.triggered_at + 3601, 24, False, 60, 1)
     await bot.start_patch(H)
     ps = bot.store.get_patch("h1")
-    assert ps.attempts == 2 and ps.status == "queued" and "försök 2" in sent[0]
+    assert ps.attempts == 2 and ps.status == "queued" and "attempt 2" in sent[0]
 
-    # misslyckas försök 2 blir det cooldown
+    # if attempt 2 fails, the cooldown starts
     bot.store.set_patch_status("h1", "running")
     await bot.check_patch_runs()
-    assert "Nästa försök" in edits[1] and "Försöker igen" not in edits[1]
+    assert "Next attempt" in edits[1] and "Retrying" not in edits[1]
     ps = bot.store.get_patch("h1")
     assert not should_patch(H, ps, ps.triggered_at + 7200, 24, False, 60, 1)
 
@@ -207,4 +207,4 @@ async def test_long_error_message_keeps_apt_and_retry(tmp_path):
     bot.patcher = P()
     bot.store.set_patch("h1", "web01", "r1", "running", 5)
     await bot.check_patch_runs()
-    assert len(edits[0]) <= 1000 and edits[0].count("```") == 2 and "Försöker igen" in edits[0]
+    assert len(edits[0]) <= 1000 and edits[0].count("```") == 2 and "Retrying" in edits[0]

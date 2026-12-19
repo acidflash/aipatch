@@ -1,12 +1,12 @@
-"""SQLite-state per host.
+"""Per-host SQLite state.
 
 States:
-  pending    fråga skickad, väntar på knapp
-  declined   nekad, ny fråga när remind_at passerat
-  rebooting  omstart pågår
-  rebooted   omstart lyckad, väntar på att PatchMon slutar flagga (remind_at = grace)
-  unmanaged  host saknas i hosts.yml, info skickad
-  resolved   behöver inte längre omstart
+  pending    request sent, waiting for a button click
+  declined   declined, ask again after remind_at
+  rebooting  reboot in progress
+  rebooted   reboot successful, waiting for PatchMon to clear the flag (remind_at = grace period)
+  unmanaged  host missing from hosts.yml, notification sent
+  resolved   reboot no longer needed
 """
 import sqlite3
 import time
@@ -69,15 +69,15 @@ class Store:
 
     def transition(self, host_id: str, from_state: str, to_state: str,
                    remind_at: float | None = None) -> bool:
-        """Atomisk övergång; False om state redan ändrats (t.ex. dubbelklick)."""
+        """Atomic transition. Return False if the state already changed (e.g. a double click)."""
         cur = self.db.execute(
             "UPDATE host_state SET state=?, remind_at=?, updated_at=? WHERE host_id=? AND state=?",
             (to_state, remind_at, time.time(), host_id, from_state))
         return cur.rowcount == 1
 
     def claim_pending(self, host_id: str, name: str, prev: HostState | None) -> bool:
-        """Sätt pending (utan meddelande) bara om state är oförändrat sedan prev lästes –
-        annars har t.ex. ett Approve hunnit emellan och frågan ska inte skickas."""
+        """Set pending (without a message) only if the state hasn't changed since reading prev.
+        An approval may have arrived in the meantime, in which case we must skip the request."""
         now = time.time()
         if prev is None:
             cur = self.db.execute("""INSERT INTO host_state(host_id,name,state,message_id,remind_at,updated_at)
@@ -91,7 +91,7 @@ class Store:
         return cur.rowcount == 1
 
     def release_pending(self, host_id: str, prev: HostState | None):
-        """Ångra claim_pending efter misslyckad sändning – bara om ingen annan ändrat state sedan."""
+        """Undo claim_pending after a failed send only if the state hasn't changed since."""
         if prev is None:
             self.db.execute("DELETE FROM host_state WHERE host_id=? AND state='pending' AND message_id IS NULL",
                             (host_id,))
@@ -107,7 +107,7 @@ class Store:
         self.db.execute("INSERT INTO events(ts,host_id,name,action,actor,detail) VALUES(?,?,?,?,?,?)",
                         (time.time(), host_id, name, action, actor, detail))
 
-    # --- automatisk patchning ---
+    # --- automatic patching ---
     @staticmethod
     def _ps(r) -> PatchState:
         return PatchState(r["host_id"], r["name"], r["run_id"], r["status"], r["message_id"], r["triggered_at"],
@@ -132,8 +132,8 @@ class Store:
         """, (host_id, name, run_id, status, message_id, triggered_at or time.time(), attempts))
 
     def set_patch_status(self, host_id: str, status: str, at: float | None = None):
-        """at: flytta triggered_at (t.ex. till när körningen misslyckades, så omförsök/cooldown
-        räknas därifrån och inte från när en köad körning startades)."""
+        """Set at to move triggered_at, e.g. to the time of failure so retries and cooldowns
+        count from then instead of when a queued run started."""
         if at is None:
             self.db.execute("UPDATE patch_state SET status=? WHERE host_id=?", (status, host_id))
         else:
@@ -147,7 +147,7 @@ class Store:
     def all_patches(self) -> list[PatchState]:
         return [self._ps(r) for r in self.db.execute("SELECT * FROM patch_state").fetchall()]
 
-    # --- manuell koppling host -> gäst ---
+    # --- manual host -> guest link ---
     def links(self) -> dict[str, tuple[str, int]]:
         return {r["host_id"]: (r["remote"], r["vmid"]) for r in self.db.execute("SELECT * FROM host_link")}
 
@@ -165,7 +165,7 @@ class Store:
         return r["value"] if r else None
 
     def set_meta(self, key: str, value) -> None:
-        """Spara ett enkelt värde; None tar bort nyckeln."""
+        """Save a single value. None removes the key."""
         if value is None:
             self.db.execute("DELETE FROM meta WHERE key=?", (key,))
         else:

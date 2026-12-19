@@ -29,7 +29,7 @@ async def test_concurrent_polls_do_not_overlap(tmp_path):
     bot.poll_once = slow_poll
     first = asyncio.create_task(bot.run_poll())
     await asyncio.sleep(0)
-    assert await bot.run_poll() is False  # andra försöket nekas medan första kör
+    assert await bot.run_poll() is False  # reject the second attempt while the first is running
     gate.set()
     assert await first is True
     assert calls == 1 and bot.last_poll is not None
@@ -40,11 +40,11 @@ async def test_poll_error_is_recorded_and_cleared(tmp_path):
     bot = make_bot(tmp_path)
 
     async def boom():
-        raise RuntimeError("nere")
+        raise RuntimeError("down")
 
     bot.poll_once = boom
     assert await bot.run_poll() is True
-    assert bot.last_poll_error == "RuntimeError: nere"
+    assert bot.last_poll_error == "RuntimeError: down"
 
     async def ok():
         pass
@@ -74,12 +74,12 @@ async def test_loop_waits_for_running_manual_poll(tmp_path):
     await asyncio.sleep(0)
     loop = asyncio.create_task(bot.poll_loop())
     for _ in range(20):
-        await asyncio.sleep(0)  # loopen får inte snurra eller starta en egen poll
+        await asyncio.sleep(0)  # the loop must neither spin nor start its own poll
     assert calls == 1
     gate.set()
     await manual
     await asyncio.sleep(0.05)
-    assert calls == 1  # manuella pollen räknas, nästa schemalagda om 15 min
+    assert calls == 1  # the manual poll counts, next poll due in 15 min
     loop.cancel()
 
 
@@ -109,7 +109,7 @@ async def test_outage_alert_sent_once_and_cleared(tmp_path, monkeypatch):
 
     async def mark(mid):
         edited.append(mid)
-        return len(edited) > 1  # första redigeringen misslyckas
+        return len(edited) > 1  # first edit fails
 
     bot.channel = channel
     bot._mark_recovered = mark
@@ -122,7 +122,7 @@ async def test_outage_alert_sent_once_and_cleared(tmp_path, monkeypatch):
     bot.poll_once = down
     await bot.run_poll()
     assert bot.last_poll_error == "ConnectTimeout (GET http://pm/hosts)"
-    assert ch.sent == []  # inte förrän POLL_ALERT_MIN gått
+    assert ch.sent == []  # wait until POLL_ALERT_MIN has elapsed
     now[0] += 59 * 60
     await bot.run_poll()
     assert ch.sent == []
@@ -136,7 +136,7 @@ async def test_outage_alert_sent_once_and_cleared(tmp_path, monkeypatch):
     async def ok():
         pass
 
-    # omstart mitt i avbrottet: tillståndet finns kvar, ingen dubblettvarning
+    # restart during an outage – state persists, no duplicate alert
     bot2 = make_bot(tmp_path)
     assert bot2.outage_msg_id == 4242 and bot2.poll_fails == 4 and bot2.poll_fail_since == 1000.0
     bot2.cfg = bot.cfg
@@ -149,7 +149,7 @@ async def test_outage_alert_sent_once_and_cleared(tmp_path, monkeypatch):
     bot2.poll_once = ok
     await bot2.run_poll()
     assert edited == [4242]
-    assert bot2.outage_msg_id == 4242  # redigeringen misslyckades – försök igen
+    assert bot2.outage_msg_id == 4242  # edit failed – retry
     assert bot2.poll_fail_since is None and bot2.last_poll_error == ""
     await bot2.run_poll()
     assert edited == [4242, 4242] and bot2.outage_msg_id is None
@@ -173,5 +173,5 @@ async def test_alert_errors_do_not_escape_run_poll(tmp_path):
 
 def test_describe_error_plain():
     from app.main import describe_error
-    assert describe_error(RuntimeError("nere")) == "RuntimeError: nere"
+    assert describe_error(RuntimeError("down")) == "RuntimeError: down"
     assert describe_error(RuntimeError()) == "RuntimeError"

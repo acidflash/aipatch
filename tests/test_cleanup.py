@@ -52,7 +52,7 @@ def host(needs_reboot=True):
 
 @pytest.mark.asyncio
 async def test_cleanup_keeps_active_and_other_users(tmp_path):
-    # 1 = aktiv fråga, 2 = löst host, 3 = gammal påminnelse, 4 = senaste patch, 5 = annan användare
+    # 1 = active request, 2 = resolved host, 3 = old reminder, 4 = latest patch, 5 = another user
     ch = FakeChannel([(1, BOT_ID), (2, BOT_ID), (3, BOT_ID), (4, BOT_ID), (5, 123)])
     bot = bot_with(tmp_path, ch)
     bot.store.upsert("a", "a", "pending", 1)
@@ -140,13 +140,13 @@ def test_link_change_invalidates_pending_question(tmp_path):
         edits.append(mid)
 
     bot.edit_message = edit
-    bot._spawn = lambda coro: coro.close()  # kör inte Discord-anropet i testet
+    bot._spawn = lambda coro: coro.close()  # skip the Discord call in this test
     bot.store.upsert("h1", "web01", "pending", 42)
     assert bot.invalidate_question(host()) is None
     st = bot.store.get("h1")
-    assert st.state == "declined" and st.remind_at == 0  # gamla Approve avvisas, ny fråga nästa poll
+    assert st.state == "declined" and st.remind_at == 0  # reject the old Approve button and ask again on the next poll
     bot.store.upsert("h1", "web01", "rebooting", 42)
-    assert "pågår" in bot.invalidate_question(host())
+    assert "in progress" in bot.invalidate_question(host())
 
 
 def test_linked_guest_is_not_name_matched_by_other_host(tmp_path):
@@ -158,7 +158,7 @@ def test_linked_guest_is_not_name_matched_by_other_host(tmp_path):
     other = Host("h2", "db01.lan", "db01", "", True, 0, 0, "")
     bot.store.set_link("h2", "pve1", 100, "jonas")
     assert bot.guest_for(other) == g
-    assert bot.guest_for(host()) is None  # web01 namnmatchar inte längre en gäst som är kopplad bort
+    assert bot.guest_for(host()) is None  # web01 no longer matches an unlinked guest by name
 
 
 def test_two_hosts_same_name_get_no_target(tmp_path):
@@ -170,7 +170,7 @@ def test_two_hosts_same_name_get_no_target(tmp_path):
     b = Host("b", "web01.other", "web01", "", True, 0, 0, "")
     bot.hosts = {"a": a, "b": b}
     assert bot.guest_for(a) is None and bot.guest_for(b) is None
-    bot.store.set_link("b", "pve1", 100, "jonas")  # löses med /link
+    bot.store.set_link("b", "pve1", 100, "jonas")  # resolved with /link
     assert bot.guest_for(b).vmid == 100 and bot.guest_for(a) is None
 
 
@@ -193,8 +193,8 @@ async def test_reask_overrides_decline_and_replaces_message(tmp_path, monkeypatc
     bot = bot_with(tmp_path, ch)
     _askable(bot, monkeypatch)
     bot.guests = [Guest("pve1", 100, "qemu", "web01", "n", "running")]
-    bot.store.upsert("h1", "web01", "declined", 42, 9e12)  # påminnelse långt fram
-    assert "skickad" in await bot.reask(host())
+    bot.store.upsert("h1", "web01", "declined", 42, 9e12)  # reminder far in the future
+    assert "sent" in await bot.reask(host())
     st = bot.store.get("h1")
     assert st.state == "pending" and st.message_id == 101 and ch.deleted == [42]
 
@@ -205,12 +205,12 @@ async def test_reask_refusals(tmp_path, monkeypatch):
     ch = FakeChannel([])
     bot = bot_with(tmp_path, ch)
     _askable(bot, monkeypatch)
-    assert "/link" in await bot.reask(host())  # ingen gäst
-    assert "behöver inte" in await bot.reask(host(needs_reboot=False))
+    assert "/link" in await bot.reask(host())  # no guest
+    assert "does not need" in await bot.reask(host(needs_reboot=False))
     bot.guests = [Guest("pve1", 100, "qemu", "web01", "n", "running")]
     bot.store.upsert("h1", "web01", "rebooting", 42)
-    assert "pågår" in await bot.reask(host())
-    assert ch.next_id == 100  # inget skickat
+    assert "in progress" in await bot.reask(host())
+    assert ch.next_id == 100  # nothing sent
 
 
 def test_claim_pending_is_conditional(tmp_path):
@@ -219,7 +219,7 @@ def test_claim_pending_is_conditional(tmp_path):
     assert s.claim_pending("h", "web", None) and not s.claim_pending("h", "web", None)
     s.set_message("h", 7)
     prev = s.get("h")
-    s.transition("h", "pending", "rebooting")  # Approve hann emellan
+    s.transition("h", "pending", "rebooting")  # Approve won the race
     assert not s.claim_pending("h", "web", prev)
     assert s.get("h").state == "rebooting"
     s.upsert("h", "web", "declined", 7, 5.0)
@@ -239,18 +239,18 @@ async def test_ask_aborts_if_approved_during_ai(tmp_path, monkeypatch):
     bot.store.upsert("h1", "web01", "pending", 42)
 
     async def slow_summary(_h, _s):
-        bot.store.transition("h1", "pending", "rebooting")  # klick på gamla frågan under AI-väntan
+        bot.store.transition("h1", "pending", "rebooting")  # click the old request while waiting for the AI
         return "ok"
 
     bot.ai.summarize = slow_summary
-    assert "hanterades" in await bot.reask(host())
+    assert "handled" in await bot.reask(host())
     assert bot.store.get("h1").state == "rebooting" and ch.next_id == 100 and ch.deleted == []
 
 
 @pytest.mark.asyncio
 async def test_old_button_rejected_while_new_question_is_sent(tmp_path):
     bot = make_bot(tmp_path)
-    bot.store.claim_pending("h1", "web01", None)  # message_id None = nya frågan skickas
+    bot.store.claim_pending("h1", "web01", None)  # message_id None = sending a new request
     sent = []
 
     async def send_message(text, ephemeral):
@@ -258,7 +258,7 @@ async def test_old_button_rejected_while_new_question_is_sent(tmp_path):
 
     it = SimpleNamespace(message=SimpleNamespace(id=42, embeds=[]),
                          response=SimpleNamespace(send_message=send_message))
-    await bot.on_reboot_button(it, "approve", "h1")  # en äldre fråga (41/42…) under sändningen
+    await bot.on_reboot_button(it, "approve", "h1")  # an older request (41/42…) while sending
     bot.store.set_message("h1", 43)
-    await bot.on_reboot_button(it, "approve", "h1")  # gammal fråga efter sändningen
-    assert sent == ["Frågan är inte längre aktuell."] * 2 and bot.store.get("h1").state == "pending"
+    await bot.on_reboot_button(it, "approve", "h1")  # old request after sending
+    assert sent == ["This request is no longer active."] * 2 and bot.store.get("h1").state == "pending"

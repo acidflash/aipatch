@@ -7,19 +7,19 @@ from .patchmon import Host
 log = logging.getLogger(__name__)
 
 SYSTEM = (
-    "Du är en driftassistent. Skriv på svenska, max 3 korta meningar, utan rubriker. "
-    "Förklara varför servern behöver startas om och bedöm risken med att vänta "
-    "(låg/medel/hög) utifrån datan. Hitta inte på fakta som inte finns i datan."
+    "You are an operations assistant. Write in English in up to three short sentences, without headings. "
+    "Explain why the server needs a reboot and rate the risk of waiting "
+    "(low/medium/high). Use only the facts provided."
 )
 
 
 def fallback(host: Host, system: dict) -> str:
-    reason = system.get("reboot_reason") or "PatchMon rapporterar att omstart krävs"
-    return f"{reason}. {host.security_updates_count} säkerhetsuppdateringar väntar."
+    reason = system.get("reboot_reason") or "PatchMon reports that a reboot is required"
+    return f"{reason}. {host.security_updates_count} security updates pending."
 
 
 class Summarizer:
-    """AI-sammanfattning via Ollama (/api/chat). Tom OLLAMA_URL = ingen AI."""
+    """Generate summaries via Ollama (/api/chat). Leave OLLAMA_URL empty to disable AI."""
 
     def __init__(self, url: str, model: str, timeout: float = 120):
         self.model = model
@@ -38,11 +38,11 @@ class Summarizer:
             r = await self.client.post("/api/chat", json={
                 "model": self.model,
                 "stream": False,
-                "think": False,  # tänkande modeller (gemma4/qwen3) annars tomt svar inom num_predict
+                "think": False,  # reasoning models (gemma4/qwen3) may exhaust num_predict before answering
                 "options": {"temperature": 0.3, "num_predict": 300},
                 "messages": [
                     {"role": "system", "content": SYSTEM},
-                    {"role": "user", "content": f"Serverdata: {data}"},
+                    {"role": "user", "content": f"Server data: {data}"},
                 ],
             })
             r.raise_for_status()
@@ -50,5 +50,5 @@ class Summarizer:
             text = msg.get("content") if isinstance(msg, dict) else None
             return text.strip() if isinstance(text, str) and text.strip() else fallback(host, system)
         except (httpx.HTTPError, ValueError, AttributeError) as e:
-            log.warning("AI-sammanfattning (Ollama) misslyckades: %s", e)
+            log.warning("AI summary (Ollama) failed: %s", e)
             return fallback(host, system)

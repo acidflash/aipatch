@@ -28,7 +28,7 @@ def test_parse_resources():
     gs = parse_resources(RES)
     assert {(g.remote, g.vmid, g.type) for g in gs} == {
         ("lab", 101, "qemu"), ("lab", 202, "lxc"), ("dc2", 300, "qemu"), ("dc2", 301, "qemu")}
-    # platt lista, remote ur id
+    # flat list, remote from id
     flat = parse_resources([{"type": "lxc", "id": "remote/x/guest/5", "name": "a"}])
     assert flat[0].remote == "x" and flat[0].vmid == 5
 
@@ -53,9 +53,9 @@ def test_parse_real_pdm_format():
 def test_find_guest():
     gs = parse_resources(RES)
     assert find_guest(H("Teleport"), gs).vmid == 101
-    assert find_guest(H("irc.example.lan"), gs).vmid == 202        # FQDN -> kortnamn
+    assert find_guest(H("irc.example.lan"), gs).vmid == 202        # FQDN -> short name
     assert find_guest(H("srv1", "irc"), gs).vmid == 202            # friendly_name
-    assert find_guest(H("dup"), gs) is None                        # tvetydigt
+    assert find_guest(H("dup"), gs) is None                        # ambiguous
     assert find_guest(H("okand"), gs) is None
 
 
@@ -66,7 +66,7 @@ def test_config_ips():
 
 
 class FakePDM:
-    """Simulerar PDM: shutdown -> stopped, start -> running."""
+    """Simulate PDM: shutdown -> stopped, start -> running."""
 
     def __init__(self, cfg=None, status="running", start_fails=0):
         self.state, self.cfg, self.start_fails, self.calls = status, cfg or {}, start_fails, []
@@ -76,7 +76,7 @@ class FakePDM:
         self.calls.append((req.method, path))
         assert req.headers["Authorization"] == "PDMAPIToken=u@pdm!t:s"
         if path.endswith("/config"):
-            if req.url.params.get("state") != "active":  # som riktiga PDM
+            if req.url.params.get("state") != "active":  # like the real PDM
                 return httpx.Response(400, text="'state': parameter is missing and it is not optional")
             return httpx.Response(200, json={"data": self.cfg})
         if path.endswith("/status"):
@@ -105,7 +105,7 @@ G = Guest("lab", 101, "qemu", "teleport", "pve1", "running")
 async def test_reboot_full_cycle():
     f = FakePDM(cfg={"ipconfig0": "ip=10.0.0.5/24"})
     out = await reboot(f.client(), G, "10.0.0.5", 1, dry_run=False, poll=0)
-    assert "Omstartad" in out and "IP verifierad" in out
+    assert "Rebooted" in out and "IP verified" in out
     actions = [p.rsplit("/", 1)[1] for m, p in f.calls if m == "POST"]
     assert actions == ["shutdown", "start"]
     assert ("POST", "/api2/json/pve/remotes/lab/qemu/101/shutdown") in f.calls
@@ -119,16 +119,16 @@ async def test_reboot_dry_run_does_nothing():
 
 
 async def test_reboot_refuses_ip_mismatch_and_stopped():
-    with pytest.raises(ProxmoxError, match="IP stämmer inte"):
+    with pytest.raises(ProxmoxError, match="IP mismatch"):
         await reboot(FakePDM(cfg={"ipconfig0": "ip=10.9.9.9/24"}).client(), G, "10.0.0.5", 1, False, 0)
-    with pytest.raises(ProxmoxError, match="inte igång"):
+    with pytest.raises(ProxmoxError, match="not running"):
         await reboot(FakePDM(status="stopped").client(), G, "10.0.0.5", 1, False, 0)
 
 
 async def test_reboot_retries_start():
     f = FakePDM(start_fails=2)
-    assert "Omstartad" in await reboot(f.client(), G, "", 1, False, 0)
-    with pytest.raises(ProxmoxError, match="AVSTÄNGD"):
+    assert "Rebooted" in await reboot(f.client(), G, "", 1, False, 0)
+    with pytest.raises(ProxmoxError, match="POWERED OFF"):
         await reboot(FakePDM(start_fails=5).client(), G, "", 1, False, 0)
 
 
@@ -139,7 +139,7 @@ def test_remote_errors():
 
 
 async def test_slow_shutdown_still_started():
-    """Shutdown som inte hinner inom timeout men stoppar under uppföljningen startas igen."""
+    """Restart a guest that stops during follow-up after shutdown times out."""
     f = FakePDM()
     orig = f.handler
     polls = {"n": 0}
@@ -147,7 +147,7 @@ async def test_slow_shutdown_still_started():
     def slow(req):
         if req.url.path.endswith("/shutdown"):
             f.calls.append((req.method, req.url.path))
-            return httpx.Response(200, json={"data": "UPID:x"})  # stannar inte direkt
+            return httpx.Response(200, json={"data": "UPID:x"})  # does not stop immediately
         if req.url.path.endswith("/status") and f.state == "running" and any(
                 p.endswith("/shutdown") for _, p in f.calls) and not any(p.endswith("/start") for _, p in f.calls):
             polls["n"] += 1
@@ -155,8 +155,8 @@ async def test_slow_shutdown_still_started():
                 f.state = "stopped"
         return orig(req)
     f.handler = slow
-    out = await reboot(f.client(), G, "", 0, False, 0)   # timeout 0 -> uppföljningen tar över
-    assert "Omstartad" in out
+    out = await reboot(f.client(), G, "", 0, False, 0)   # timeout 0 -> follow-up takes over
+    assert "Rebooted" in out
 
 
 async def test_shutdown_permission_denied_fails_fast():
@@ -170,7 +170,7 @@ async def test_shutdown_permission_denied_fails_fast():
         return orig(req)
     f.handler = deny
     with pytest.raises(ProxmoxError, match="VM.PowerMgmt"):
-        await reboot(f.client(), G, "", 10, False, 0)   # skulle annars vänta 10+5 min
+        await reboot(f.client(), G, "", 10, False, 0)   # would otherwise wait 10+5 min
     assert not any(p.endswith("/start") for _, p in f.calls)
 
 
@@ -183,4 +183,4 @@ def test_find_guest_manual_link_wins_over_name():
     guests = [by_name, other]
     assert find_guest(h, guests) == by_name
     assert find_guest(h, guests, ("pve2", 205)) == other
-    assert find_guest(h, guests, ("pve2", 999)) is None  # ingen fallback till namn
+    assert find_guest(h, guests, ("pve2", 999)) is None  # no fallback to name

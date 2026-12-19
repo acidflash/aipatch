@@ -50,7 +50,7 @@ def test_store_transition_is_atomic(tmp_path):
     s = Store(str(tmp_path / "t.db"))
     s.upsert("h1", "web01", "pending", 1)
     assert s.transition("h1", "pending", "rebooting")
-    assert not s.transition("h1", "pending", "declined", time.time())  # dubbelklick
+    assert not s.transition("h1", "pending", "declined", time.time())  # double-click
     assert s.get("h1").state == "rebooting"
     assert s.get("h1").message_id == 1
 

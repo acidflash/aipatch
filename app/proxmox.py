@@ -1,6 +1,6 @@
-"""Omstart via Proxmox Datacenter Manager (PDM) API.
+"""Reboot via the Proxmox Datacenter Manager (PDM) API.
 
-PDM saknar reboot-endpoint, så omstart = shutdown (ACPI) -> vänta stopped -> start -> vänta running.
+PDM has no reboot endpoint, so use shutdown (ACPI) -> wait for stopped -> start -> wait for running.
 Auth: Authorization: PDMAPIToken=<user@realm!tokenname>:<secret>
 """
 import asyncio
@@ -33,20 +33,20 @@ class Guest:
     @property
     def label(self) -> str:
         kind = "VM" if self.type == "qemu" else "LXC"
-        return f"{kind} {self.vmid} '{self.name}' på {self.remote}/{self.node or '?'}"
+        return f"{kind} {self.vmid} '{self.name}' on {self.remote}/{self.node or '?'}"
 
 
 _ID_RE = re.compile(r"remote/(?P<remote>[^/]+)/guest/(?P<vmid>\d+)")
 
 
 def remote_errors(data) -> list[str]:
-    """Remotes som PDM inte kunde läsa – då kan gästlistan sakna dubbletter."""
+    """Remotes PDM couldn't read. The guest list may be missing duplicates."""
     return [str(i.get("remote")) for i in data or []
             if isinstance(i, dict) and "resources" in i and i.get("error")]
 
 
 def parse_resources(data) -> list[Guest]:
-    """Tål både [{remote, resources:[...]}] och en platt lista med resurser."""
+    """Accept both [{remote, resources:[...]}] and a flat list of resources."""
     out: list[Guest] = []
 
     def add(r: dict, remote: str | None):
@@ -74,10 +74,10 @@ def parse_resources(data) -> list[Guest]:
 
 def find_guest(host, guests: list[Guest], link: tuple[str, int] | None = None,
                taken: set[tuple[str, int]] = frozenset()) -> Guest | None:
-    """Manuell koppling (remote, vmid) om den finns – annars unik gäst vars namn matchar PatchMon
-    hostname (kort eller FQDN) eller friendly_name. En koppling till en gäst som inte finns ger None
-    (ingen fallback till namn – kopplingen är ett uttryckligt val). `taken` = gäster som är manuellt
-    kopplade till andra hosts; de namnmatchas aldrig, så en gäst har högst en host."""
+    """Use the manual link (remote, vmid) if present. Otherwise find a unique guest matching
+    the PatchMon hostname (short or FQDN) or friendly_name. If a linked guest is missing,
+    return None without falling back to name matching. Skip guests in `taken` during name
+    matching because they are manually linked to other hosts. Each guest has at most one host."""
     if link:
         return next((g for g in guests if (g.remote, g.vmid) == tuple(link)), None)
     names = {n.lower() for n in (host.hostname, host.hostname.split(".")[0], host.friendly_name) if n}
@@ -89,7 +89,7 @@ _IP_RE = re.compile(r"(?:^|,)ip6?=(?P<ip>[^,/]+)")
 
 
 def config_ips(cfg: dict) -> set[str]:
-    """Statiska IP:n ur ipconfigN (cloud-init, qemu) och netN (lxc)."""
+    """Static IPs from ipconfigN (cloud-init, qemu) and netN (lxc)."""
     ips = set()
     for k, v in (cfg or {}).items():
         if re.fullmatch(r"(ipconfig|net)\d+", k) and isinstance(v, str):
@@ -115,8 +115,8 @@ class PDM:
         return r.json().get("data")
 
     async def guests(self) -> tuple[list[Guest], list[str]]:
-        """(gäster, remotes med fel)"""
-        # PDM väntar upp till ~60 s på remotes som inte svarar innan den svarar
+        """(guests, remotes with errors)"""
+        # PDM waits up to ~60 s for unresponsive remotes before replying
         data = await self._req("GET", "/resources/list", timeout=120)
         return parse_resources(data), remote_errors(data)
 
@@ -127,7 +127,7 @@ class PDM:
         return {"node": g.node} if g.node else {}
 
     async def config(self, g: Guest) -> dict:
-        # PDM kräver state (active = gällande config, pending = ej applicerade ändringar)
+        # PDM requires state (active = current config, pending = unapplied changes)
         return await self._req("GET", f"{self._base(g)}/config",
                                params={"state": "active", **self._node(g)}) or {}
 
@@ -148,55 +148,55 @@ async def _wait_status(pdm: PDM, g: Guest, want: str, deadline: float, poll: flo
             if st.get("status") == want:
                 return st
         except (ProxmoxError, httpx.HTTPError) as e:
-            log.info("Väntar på %s: %s", g.label, e)
+            log.info("Waiting for %s: %s", g.label, e)
         await asyncio.sleep(poll)
-    raise ProxmoxError(f"{g.label} blev inte '{want}' i tid")
+    raise ProxmoxError(f"{g.label} did not reach '{want}' in time")
 
 
 async def reboot(pdm: PDM, g: Guest, host_ip: str, timeout_min: float, dry_run: bool,
                  poll: float = 5) -> str:
     ips = config_ips(await pdm.config(g))
     if ips and host_ip and host_ip not in ips:
-        raise ProxmoxError(f"IP stämmer inte: PatchMon {host_ip}, Proxmox {', '.join(sorted(ips))} ({g.label})")
-    verified = "IP verifierad" if ips and host_ip in ips else "IP ej verifierbar (DHCP)"
+        raise ProxmoxError(f"IP mismatch: PatchMon {host_ip}, Proxmox {', '.join(sorted(ips))} ({g.label})")
+    verified = "IP verified" if ips and host_ip in ips else "Cannot verify IP (DHCP)"
 
     st = await pdm.status(g)
     if st.get("status") != "running":
-        raise ProxmoxError(f"{g.label} är inte igång (status {st.get('status')})")
+        raise ProxmoxError(f"{g.label} is not running (status {st.get('status')})")
     if dry_run:
-        return f"DRY_RUN: skulle köra shutdown + start på {g.label}, {verified}"
+        return f"DRY_RUN: would run shutdown + start on {g.label}, {verified}"
 
     deadline = time.monotonic() + timeout_min * 60
     try:
         await pdm.action(g, "shutdown")
     except ProxmoxError as e:
         if e.status and 400 <= e.status < 500:
-            # nekat (t.ex. behörighet) – gästen rördes inte
+            # denied (e.g. insufficient permissions) – guest unchanged
             if "Permission check failed" in str(e):
-                raise ProxmoxError(f"Proxmox nekade shutdown av {g.label} – PDM:s token på remote "
-                                   f"'{g.remote}' saknar VM.PowerMgmt. Gästen är orörd.") from None
-            raise ProxmoxError(f"Shutdown av {g.label} nekades: {e}. Gästen är orörd.") from None
-        log.warning("shutdown-anrop för %s gav fel: %s", g.label, e)  # 5xx: kan ha accepterats
+                raise ProxmoxError(f"Proxmox denied shutdown of {g.label} – the PDM token on remote "
+                                   f"'{g.remote}' lacks VM.PowerMgmt. Guest unchanged.") from None
+            raise ProxmoxError(f"Shutdown of {g.label} denied: {e}. Guest unchanged.") from None
+        log.warning("Shutdown request for %s returned an error: %s", g.label, e)  # 5xx: request may have been accepted
     except httpx.HTTPError as e:
-        # kan ha accepterats trots fel i svaret – vänta och se
-        log.warning("shutdown-anrop för %s gav fel: %s", g.label, e)
+        # The request may have succeeded despite the error – wait and see
+        log.warning("Shutdown request for %s returned an error: %s", g.label, e)
     try:
         await _wait_status(pdm, g, "stopped", deadline, poll)
     except ProxmoxError:
-        # gästen kan fortfarande hålla på att stänga ner – följ upp så den inte lämnas avstängd
+        # The guest may still be shutting down – check again to avoid leaving it powered off
         try:
             await _wait_status(pdm, g, "stopped", time.monotonic() + 300, poll)
         except ProxmoxError:
-            raise ProxmoxError(f"{g.label} stängdes inte av inom {timeout_min:g}+5 min – "
-                               "kontrollera manuellt i Proxmox") from None
+            raise ProxmoxError(f"{g.label} did not shut down within {timeout_min:g}+5 min – "
+                               "check manually in Proxmox") from None
     last = None
     for attempt in range(3):
         try:
             await pdm.action(g, "start")
             await _wait_status(pdm, g, "running", time.monotonic() + 180, poll)
-            return f"Omstartad: {g.label}, {verified}"
+            return f"Rebooted: {g.label}, {verified}"
         except (ProxmoxError, httpx.HTTPError) as e:
             last = e
-            log.warning("Start av %s misslyckades (försök %d): %s", g.label, attempt + 1, e)
+            log.warning("Failed to start %s (attempt %d): %s", g.label, attempt + 1, e)
             await asyncio.sleep(poll * 2)
-    raise ProxmoxError(f"🚨 {g.label} är AVSTÄNGD – start misslyckades: {last}")
+    raise ProxmoxError(f"🚨 {g.label} is POWERED OFF – startup failed: {last}")
