@@ -730,6 +730,8 @@ class Bot(discord.Client):
         cutoff = discord.utils.utcnow() - timedelta(days=13, hours=23)
         recent = [m for m in stale if m.created_at > cutoff]
         old = [m for m in stale if m.created_at <= cutoff]
+        log.info("Cleanup: %d stale messages, %d recent (bulk) and %d older than 14 days (one by one)",
+                 len(stale), len(recent), len(old))
         deleted = 0
         for i in range(0, len(recent), 100):
             chunk = recent[i:i + 100]
@@ -740,12 +742,14 @@ class Bot(discord.Client):
                 # E.g. a message already gone or just past the age limit – fall back to single deletes
                 log.info("Bulk delete failed (%s), deleting %d messages one by one", e, len(chunk))
                 old.extend(chunk)
-        for m in old:
+        for n, m in enumerate(old, 1):
             try:
                 await m.delete()
                 deleted += 1
             except discord.NotFound:
                 pass
+            if n % 25 == 0:
+                log.info("Cleanup: %d/%d older messages deleted", n, len(old))
             await asyncio.sleep(CLEANUP_DELETE_DELAY)
         return deleted
 
