@@ -1,3 +1,4 @@
+from datetime import timedelta
 from types import SimpleNamespace
 
 import discord
@@ -10,8 +11,9 @@ BOT_ID = 999
 
 
 class FakeMsg:
-    def __init__(self, mid, author, channel):
+    def __init__(self, mid, author, channel, age_days=0):
         self.id, self.author, self._ch = mid, SimpleNamespace(id=author), channel
+        self.created_at = discord.utils.utcnow() - timedelta(days=age_days)
 
     async def delete(self):
         self._ch.deleted.append(self.id)
@@ -20,8 +22,15 @@ class FakeMsg:
 class FakeChannel:
     def __init__(self, msgs):
         self.deleted: list[int] = []
-        self.msgs = [FakeMsg(m, a, self) for m, a in msgs]
+        self.bulk_calls: list[list[int]] = []
+        self.msgs = [FakeMsg(*m[:2], self, *m[2:]) for m in msgs]
         self.next_id = 100
+
+    async def delete_messages(self, msgs):
+        assert len(msgs) <= 100
+        assert all(m.created_at > discord.utils.utcnow() - timedelta(days=14) for m in msgs)
+        self.bulk_calls.append([m.id for m in msgs])
+        self.deleted.extend(m.id for m in msgs)
 
     async def history(self, limit=None):
         for m in self.msgs:
@@ -60,6 +69,24 @@ async def test_cleanup_keeps_active_and_other_users(tmp_path):
     bot.store.set_patch("a", "a", "r1", "completed", 4)
     assert await bot.cleanup_channel() == 2
     assert sorted(ch.deleted) == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_cleanup_bulk_deletes_recent_and_paces_old(tmp_path, monkeypatch):
+    sleeps = []
+
+    async def fake_sleep(s):
+        sleeps.append(s)
+
+    monkeypatch.setattr("app.main.asyncio.sleep", fake_sleep)
+    recent = [(i, BOT_ID) for i in range(1, 151)]
+    old = [(1000, BOT_ID, 20), (1001, BOT_ID, 30)]
+    ch = FakeChannel(recent + old)
+    bot = bot_with(tmp_path, ch)
+    assert await bot.cleanup_channel() == 152
+    assert [len(c) for c in ch.bulk_calls] == [100, 50]
+    assert sorted(ch.deleted) == list(range(1, 151)) + [1000, 1001]
+    assert len(sleeps) == 2  # only the old messages are deleted one by one
 
 
 @pytest.mark.asyncio

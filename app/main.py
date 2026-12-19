@@ -2,7 +2,7 @@ import asyncio
 import dataclasses
 import logging
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import discord
 import httpx
@@ -22,6 +22,8 @@ from .store import Store
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("aipatch")
+
+CLEANUP_DELETE_DELAY = 1.1  # Seconds between single deletes, Discord allows about 5 per 5 s
 
 
 # Suppress the PyNaCl warning because the bot doesn't use voice
@@ -452,11 +454,16 @@ class Bot(discord.Client):
         log.info("%s started channel cleanup", it.user.display_name)
         try:
             n = await self.cleanup_channel()
+            text = f"🧹 Deleted {n} messages. Only items that still need attention remain."
+            log.info("Channel cleanup done, %d messages deleted", n)
         except discord.HTTPException as e:
-            await it.followup.send(f"⚠️ Cleanup failed: {e}"[:1900], ephemeral=True)
-            return
-        await it.followup.send(f"🧹 Deleted {n} messages. Only items that still need attention remain.",
-                               ephemeral=True)
+            text = f"⚠️ Cleanup failed: {e}"[:1900]
+            log.warning("Channel cleanup failed: %s", e)
+        try:
+            await it.followup.send(text, ephemeral=True)
+        except discord.HTTPException as e:
+            # The interaction token expires after 15 minutes; a long cleanup of old messages can outlast it
+            log.info("Could not report cleanup result to %s: %s", it.user.display_name, e)
 
     async def on_reboots(self, it: discord.Interaction):
         if it.channel_id != self.cfg.discord_channel_id:
@@ -715,15 +722,31 @@ class Bot(discord.Client):
             ch = await self.channel()
             stale = [m async for m in ch.history(limit=None)
                      if m.author.id == self.user.id and m.id not in keep]
+        keep = self.keep_message_ids()  # Extra safeguard: re-read after releasing the lock
+        stale = [m for m in stale if m.id not in keep]
+        # Bulk delete takes up to 100 messages per request but only accepts messages younger
+        # than 14 days. Older messages must be deleted one by one, which Discord limits to
+        # about 5 per 5 seconds per channel, so pace those instead of hitting 429 responses.
+        cutoff = discord.utils.utcnow() - timedelta(days=13, hours=23)
+        recent = [m for m in stale if m.created_at > cutoff]
+        old = [m for m in stale if m.created_at <= cutoff]
         deleted = 0
-        for m in stale:
-            if m.id in self.keep_message_ids():
-                continue  # Extra safeguard
+        for i in range(0, len(recent), 100):
+            chunk = recent[i:i + 100]
+            try:
+                await ch.delete_messages(chunk)
+                deleted += len(chunk)
+            except discord.HTTPException as e:
+                # E.g. a message already gone or just past the age limit – fall back to single deletes
+                log.info("Bulk delete failed (%s), deleting %d messages one by one", e, len(chunk))
+                old.extend(chunk)
+        for m in old:
             try:
                 await m.delete()
                 deleted += 1
             except discord.NotFound:
                 pass
+            await asyncio.sleep(CLEANUP_DELETE_DELAY)
         return deleted
 
     async def edit_message(self, message_id: int | None, text: str, color: discord.Color):
